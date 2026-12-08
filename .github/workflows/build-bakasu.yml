@@ -41,6 +41,13 @@ jobs:
           make O=out lineageos_gtowifi_defconfig
           make O=out -j"$(nproc)" Image.gz
           cat out/arch/arm64/boot/Image.gz official-boot/kernel_dtb > out/arch/arm64/boot/Image.gz-dtb
+      - name: Set up Java 21 for BakaSU manager
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
       - name: Build AnyKernel3 ZIP and BakaSU manager
         run: |
           rm -rf package artifacts bakasu-manager && mkdir -p package artifacts
@@ -51,8 +58,8 @@ jobs:
           unzip -t artifacts/*.zip
           git clone --filter=blob:none https://github.com/Baka-SU/BakaSU.git bakasu-manager
           git -C bakasu-manager checkout "$BAKASU_MANAGER_REF"
-          ./bakasu-manager/gradlew --no-daemon -p bakasu-manager :manager:app:assembleRelease
-          find bakasu-manager/manager -type f -name '*.apk' -exec cp {} artifacts/ \;
+          (cd bakasu-manager/manager && ./gradlew --no-daemon :app:assembleRelease)
+          find bakasu-manager/manager/app/build/outputs -type f -name '*.apk' -exec cp {} artifacts/ \;
       - uses: actions/upload-artifact@v4
         with:
           name: KernelPerfx-BakaSU-gtowifi
