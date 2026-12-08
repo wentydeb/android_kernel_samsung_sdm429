@@ -1,0 +1,65 @@
+name: Build KernelPerfx BakaSU
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bakasu]
+    tags: ['bakasu-*']
+
+permissions:
+  contents: write
+
+env:
+  OFFICIAL_CLANG_COMMIT: 54220fd601050b350b2af7adc913089ebf0e7aed
+  OFFICIAL_BOOT_URL: https://mirrorbits.lineageos.org/full/gtowifi/20261125/boot.img
+  BAKASU_MANAGER_REF: ed3c98302882e9e47b03e71586962d9dd4d151ec
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y bc bison build-essential cpio flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libssl-dev openssl unzip zip
+      - name: Install official Android Clang
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git toolchain
+          git -C toolchain checkout "$OFFICIAL_CLANG_COMMIT"
+          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
+      - name: Prepare official boot DTB
+        run: |
+          curl -fL "$OFFICIAL_BOOT_URL" -o official-boot.img
+          chmod +x packaging/AnyKernel3-gtowifi/tools/magiskboot
+          mkdir official-boot
+          (cd official-boot && "$GITHUB_WORKSPACE/packaging/AnyKernel3-gtowifi/tools/magiskboot" unpack ../official-boot.img)
+          test -s official-boot/kernel_dtb
+      - name: Build kernel
+        run: |
+          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CC=clang LLVM=1 LLVM_IAS=1 DTC_FLAGS=
+          make O=out lineageos_gtowifi_defconfig
+          make O=out -j"$(nproc)" Image.gz
+          cat out/arch/arm64/boot/Image.gz official-boot/kernel_dtb > out/arch/arm64/boot/Image.gz-dtb
+      - name: Build AnyKernel3 ZIP and BakaSU manager
+        run: |
+          rm -rf package artifacts bakasu-manager && mkdir -p package artifacts
+          cp -a packaging/AnyKernel3-gtowifi/. package/
+          cp out/arch/arm64/boot/Image.gz-dtb package/Image.gz-dtb
+          printf 'KernelPerfx BakaSU build\nBakaSU source=%s\ncommit=%s\n' "$BAKASU_MANAGER_REF" "$GITHUB_SHA" > package/BUILD_INFO
+          (cd package && zip -r9 "../artifacts/KernelPerfx-BakaSU-gtowifi-${GITHUB_SHA::12}.zip" .)
+          unzip -t artifacts/*.zip
+          git clone --filter=blob:none https://github.com/Baka-SU/BakaSU.git bakasu-manager
+          git -C bakasu-manager checkout "$BAKASU_MANAGER_REF"
+          ./bakasu-manager/gradlew --no-daemon -p bakasu-manager :manager:app:assembleRelease
+          find bakasu-manager/manager -type f -name '*.apk' -exec cp {} artifacts/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KernelPerfx-BakaSU-gtowifi
+          path: artifacts/
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: KernelPerfx BakaSU ${{ github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/*

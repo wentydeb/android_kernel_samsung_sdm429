@@ -1,4 +1,4 @@
-# Lineage-Ksu AnyKernel3 package
+# KernelPerfx BakaSU AnyKernel3 package
 
 This is a candidate AnyKernel3 package for the Samsung Galaxy Tab A 8.0 (2019) Wi-Fi model (SM-T290, codename `gtowifi`). It contains the `Image.gz-dtb` built from the official LineageOS 22.2 kernel source with KernelSU v0.9.5 legacy support.
 
