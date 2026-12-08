@@ -2,7 +2,7 @@
 ## gtowifi / LineageOS 22.2 kernel with KernelSU v0.9.5 legacy support
 
 properties() { '
-kernel.string=Lineage-Ksu for gtowifi
+kernel.string=KernelPerfx for gtowifi
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -24,8 +24,8 @@ PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
 
 ui_print ""
-ui_print "Lineage-Ksu: gtowifi / SM-T290"
-ui_print "KernelSU v0.9.5 legacy kernel"
+ui_print "KernelPerfx: gtowifi / SM-T290"
+ui_print "ReSukiSU legacy kernel"
 ui_print ""
 
 # Preserve the Samsung/Lineage ramdisk and replace only the kernel payload.
