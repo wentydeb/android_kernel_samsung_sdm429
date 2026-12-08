@@ -12,7 +12,6 @@ permissions:
 env:
   OFFICIAL_CLANG_COMMIT: 54220fd601050b350b2af7adc913089ebf0e7aed
   OFFICIAL_BOOT_URL: https://mirrorbits.lineageos.org/full/gtowifi/20261125/boot.img
-  BAKASU_MANAGER_REF: ed3c98302882e9e47b03e71586962d9dd4d151ec
 
 jobs:
   build:
@@ -46,7 +45,7 @@ jobs:
           rm -rf package artifacts && mkdir -p package artifacts
           cp -a packaging/AnyKernel3-gtowifi/. package/
           cp out/arch/arm64/boot/Image.gz-dtb package/Image.gz-dtb
-          printf 'KernelPerfx BakaSU build\nBakaSU source=%s\ncommit=%s\n' "$BAKASU_MANAGER_REF" "$GITHUB_SHA" > package/BUILD_INFO
+          printf 'KernelPerfx BakaSU build\ncommit=%s\n' "$GITHUB_SHA" > package/BUILD_INFO
           (cd package && zip -r9 "../artifacts/KernelPerfx-BakaSU-gtowifi-${GITHUB_SHA::12}.zip" .)
           unzip -t artifacts/*.zip
       - uses: actions/upload-artifact@v4
