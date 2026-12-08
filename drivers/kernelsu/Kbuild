@@ -65,7 +65,7 @@ KSU_SRC := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # This branch vendors BakaSU for reproducible non-GKI builds.
 # Keep the manager/driver version aligned with the BakaSU 35251 line.
 KSU_LOCAL_VERSION := 0
-KSU_VERSION := 35251
+KSU_VERSION := 35252
 KSU_TAG_NAME := v4.2.0-rc3
 KSU_COMMIT_SHA := ed3c9830
 KSU_BRANCH_NAME := bakasu-v4.2.0-rc3

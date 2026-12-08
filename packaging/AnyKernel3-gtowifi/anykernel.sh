@@ -25,7 +25,7 @@ PATCH_VBMETA_FLAG=auto;
 
 ui_print ""
 ui_print "KernelPerfx BakaSU: gtowifi / SM-T290"
-ui_print "BakaSU 35251 legacy kernel"
+ui_print "BakaSU 35252 legacy kernel"
 ui_print ""
 
 # Preserve the Samsung/Lineage ramdisk and replace only the kernel payload.
