@@ -1,0 +1,18 @@
+# Local kernel build outputs
+/out/
+/out-next/
+/out-susfs/
+
+# Local packaging and build logs
+/build-artifacts/
+
+# Local credentials and environment files
+.env
+.env.*
+!.env.example
+
+# Editor and OS metadata
+.vscode/
+.idea/
+*.swp
+.DS_Store

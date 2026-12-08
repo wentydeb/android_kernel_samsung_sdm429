@@ -1,0 +1,134 @@
+name: Build ReSukiSU Legacy Kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - experimental/ksu-susfs-legacy
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  ARCH: arm64
+  OFFICIAL_KERNEL_COMMIT: 56a0722be821910353c7e32bdfa8bf95a524a774
+  OFFICIAL_CLANG_COMMIT: 54220fd601050b350b2af7adc913089ebf0e7aed
+  OFFICIAL_BOOT_URL: https://mirrorbits.lineageos.org/full/gtowifi/20261125/boot.img
+  RESUKISU_COMMIT: 54e7551e01bb131403aa8e600147fee40b2ee000
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out kernel source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            libelf-dev libssl-dev openssl unzip zip
+
+      - name: Install official Android Clang
+        run: |
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git toolchain
+          git -C toolchain checkout "$OFFICIAL_CLANG_COMMIT"
+          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare official boot DTB
+        run: |
+          curl -fL "$OFFICIAL_BOOT_URL" -o official-boot.img
+          chmod +x packaging/AnyKernel3-gtowifi/tools/magiskboot
+          mkdir official-boot
+          (cd official-boot && "$GITHUB_WORKSPACE/packaging/AnyKernel3-gtowifi/tools/magiskboot" unpack ../official-boot.img)
+          test -s official-boot/kernel_dtb
+          sha256sum official-boot/kernel_dtb
+
+      - name: Build kernel
+        run: |
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CC=clang-12
+          export LLVM=1
+          export LLVM_IAS=1
+          export DTC_FLAGS=
+          make O=out lineageos_gtowifi_defconfig
+          make O=out -j"$(nproc)" Image.gz
+          cat out/arch/arm64/boot/Image.gz official-boot/kernel_dtb > out/arch/arm64/boot/Image.gz-dtb
+          sha256sum out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Build AnyKernel3 package
+        run: |
+          rm -rf package
+          mkdir -p package/patch package/ramdisk
+          cp -a packaging/AnyKernel3-gtowifi/. package/
+          cp out/arch/arm64/boot/Image.gz-dtb package/Image.gz-dtb
+          printf '%s\n' "${GITHUB_SHA}" > package/BUILD_COMMIT
+          (cd package && zip -r9 "../Lineage-Ksu-ReSukiSU-gtowifi-${GITHUB_SHA::12}.zip" .)
+
+      - name: Build ReSukiSU manager APK
+        continue-on-error: true
+        run: |
+          git clone --filter=blob:none https://github.com/ReSukiSU/ReSukiSU.git resukisu
+          cd resukisu
+          git checkout "${RESUKISU_COMMIT}"
+          if [ -x ./gradlew ]; then
+            ./gradlew --no-daemon :manager:app:assembleRelease
+          else
+            echo "ReSukiSU manager Gradle wrapper is not available in this revision"
+          fi
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          cp out/arch/arm64/boot/Image.gz-dtb artifacts/
+          cp Lineage-Ksu-ReSukiSU-gtowifi-*.zip artifacts/
+          find resukisu/manager -type f -name '*.apk' -exec cp {} artifacts/ \; 2>/dev/null || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lineage-Ksu-ReSukiSU-gtowifi
+          path: artifacts/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Lineage-Ksu-ReSukiSU-gtowifi
+          path: release-assets
+
+      - name: Validate release ZIPs
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(release-assets/*.zip)
+          test "${#zips[@]}" -gt 0
+          for zip_file in "${zips[@]}"; do
+            unzip -t "$zip_file"
+            unzip -Z1 "$zip_file" | grep -qx 'META-INF/com/google/android/update-binary'
+            unzip -Z1 "$zip_file" | grep -qx 'META-INF/com/google/android/updater-script'
+          done
+          sha256sum release-assets/* > release-assets/SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Lineage-Ksu ReSukiSU ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ReSukiSU legacy kernel build for Samsung Galaxy Tab A 8.0 (2019) Wi-Fi (SM-T290 / gtowifi).
+
+            This release is built from the official LineageOS 22.2 kernel source and includes the AnyKernel3 recovery package. Verify the device model and keep a known-good boot backup before testing.
+          files: release-assets/*
+          fail_on_unmatched_files: true
