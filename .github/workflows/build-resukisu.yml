@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y bc bison build-essential cpio flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libssl-dev openssl unzip zip
+        run: sudo apt-get update && sudo apt-get install -y bc bison build-essential cpio flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libssl-dev openssl qemu-user-static unzip zip
       - name: Install official Android Clang
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git toolchain
@@ -30,7 +30,9 @@ jobs:
           curl -fL "$OFFICIAL_BOOT_URL" -o official-boot.img
           chmod +x packaging/AnyKernel3-gtowifi/tools/magiskboot
           mkdir official-boot
-          (cd official-boot && "$GITHUB_WORKSPACE/packaging/AnyKernel3-gtowifi/tools/magiskboot" unpack ../official-boot.img)
+          # The bundled AnyKernel3 magiskboot is an ARM32 static binary.
+          # GitHub-hosted runners are x86_64, so execute it through QEMU.
+          (cd official-boot && qemu-arm-static "$GITHUB_WORKSPACE/packaging/AnyKernel3-gtowifi/tools/magiskboot" unpack ../official-boot.img)
           test -s official-boot/kernel_dtb
       - name: Build kernel
         run: |
