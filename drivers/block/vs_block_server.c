@@ -29,6 +29,7 @@
 #include <vservices/protocol/block/client.h>
 #include <vservices/service.h>
 #include <vservices/wait.h>
+#include "../drivers/md/bcache/util.c"
 
 #define VS_BLOCK_BLKDEV_DEFAULT_MODE FMODE_READ
 /* Must match Linux bio sector_size (512 bytes) */
@@ -119,11 +120,7 @@ static inline u32 vs_req_num_sectors(struct block_server *server,
 
 static inline u64 vs_req_sector_index(struct block_server_request *req)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 	return req->bio.bi_iter.bi_sector;
-#else
-	return req->bio.bi_sector;
-#endif
 }
 
 static void vs_block_server_closed(struct vs_server_block_state *state)
@@ -424,11 +421,7 @@ static int vs_block_server_complete_req(struct block_server *server,
 {
 	int err;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 	req->bio.bi_iter.bi_idx = 0;
-#else
-	req->bio.bi_idx = 0;
-#endif
 	if (!vs_state_lock_safe(&server->server))
 		return -ENOLINK;
 
@@ -543,16 +536,10 @@ static int vs_block_bio_map_pbuf(struct bio *bio, struct vs_pbuf *pbuf)
 }
 
 /* Read request handling */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
-static void vs_block_server_read_done(struct bio *bio, int err)
-#else
 static void vs_block_server_read_done(struct bio *bio)
-#endif
 {
 	unsigned long flags;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-	int err = bio->bi_error;
-#endif
+	int err = blk_status_to_errno(bio->bi_status);
 	struct block_server_request *req = container_of(bio,
 			struct block_server_request, bio);
 	struct block_server *server = req->server;
@@ -598,11 +585,7 @@ static int vs_block_submit_read(struct block_server *server,
 			err = vs_block_bio_map_pbuf(bio, &req->pbuf);
 	} else {
 		/* We need a bounce buffer. First set up the bvecs. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 		bio->bi_iter.bi_size = size;
-#else
-		bio->bi_size = size;
-#endif
 
 		while (size > 0) {
 			struct bio_vec *bvec = &bio->bi_io_vec[bio->bi_vcnt];
@@ -617,7 +600,7 @@ static int vs_block_submit_read(struct block_server *server,
 			size -= bvec->bv_len;
 		}
 
-		err = bio_alloc_pages(bio, gfp);
+		err = bch_bio_alloc_pages(bio, gfp);
 		if (!err) {
 			blk_recount_segments(q, bio);
 			req->bounced = true;
@@ -625,12 +608,8 @@ static int vs_block_submit_read(struct block_server *server,
 	}
 
 	if (err) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-		bio->bi_error = err;
+		bio->bi_status = err;
 		bio_endio(bio);
-#else
-		bio_endio(bio, err);
-#endif
 	} else {
 		dev_vdbg(&server->service->dev,
 				"submit read req sector %#llx count %#x\n",
@@ -677,27 +656,15 @@ static int vs_block_server_io_req_read(struct vs_server_block_state *state,
 	req->submitted = false;
 
 	if (flush) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,8,0)
 		op_flags |= REQ_PREFLUSH;
-#else
-		op_flags |= REQ_FLUSH;
-#endif
 	}
 	if (nodelay) {
 		op_flags |= REQ_SYNC;
 	}
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 	bio->bi_iter.bi_sector = (sector_t)sector_index;
-#else
-	bio->bi_sector = (sector_t)sector_index;
-#endif
-	bio->bi_bdev = server->bdev;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
+	bio_set_dev(bio, server->bdev);
 	bio_set_op_attrs(bio, REQ_OP_READ, op_flags);
-#else
-	bio->bi_rw = READ | op_flags;
-#endif
 	bio->bi_end_io = vs_block_server_read_done;
 
 	req->mbuf = vs_server_block_io_alloc_ack_read(state, &req->pbuf,
@@ -706,12 +673,8 @@ static int vs_block_server_io_req_read(struct vs_server_block_state *state,
 		/* Fall back to a bounce buffer */
 		req->mbuf = NULL;
 	} else if (IS_ERR(req->mbuf)) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-		bio->bi_error = PTR_ERR(req->mbuf);
+		bio->bi_status = PTR_ERR(req->mbuf);
 		bio_endio(bio);
-#else
-		bio_endio(bio, PTR_ERR(req->mbuf));
-#endif
 		return 0;
 	}
 
@@ -727,7 +690,7 @@ static int vs_block_submit_bounced_write(struct block_server *server,
 	struct bio_vec *bv;
 	int i;
 
-	if (bio_alloc_pages(bio, gfp | __GFP_NOWARN) < 0)
+	if (bch_bio_alloc_pages(bio, gfp | __GFP_NOWARN) < 0)
 		return -ENOMEM;
 	blk_recount_segments(bdev_get_queue(server->bdev), bio);
 	req->bounced = true;
@@ -782,16 +745,10 @@ static void vs_block_server_write_bounce_work(struct work_struct *work)
 	spin_unlock(&server->bounce_req_lock);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
-static void vs_block_server_write_done(struct bio *bio, int err)
-#else
 static void vs_block_server_write_done(struct bio *bio)
-#endif
 {
 	unsigned long flags;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-	int err = bio->bi_error;
-#endif
+	int err = blk_status_to_errno(bio->bi_status);
 	struct block_server_request *req = container_of(bio,
 			struct block_server_request, bio);
 	struct block_server *server = req->server;
@@ -849,11 +806,7 @@ static int vs_block_server_io_req_write(struct vs_server_block_state *state,
 	req->submitted = false;
 
 	if (flush) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,8,0)
 		op_flags |= REQ_PREFLUSH;
-#else
-		op_flags |= REQ_FLUSH;
-#endif
 	}
 	if (commit) {
 		op_flags |= REQ_FUA;
@@ -862,17 +815,9 @@ static int vs_block_server_io_req_write(struct vs_server_block_state *state,
 		op_flags |= REQ_SYNC;
 	}
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 	bio->bi_iter.bi_sector = (sector_t)sector_index;
-#else
-	bio->bi_sector = (sector_t)sector_index;
-#endif
-	bio->bi_bdev = server->bdev;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
+	bio_set_dev(bio, server->bdev);
 	bio_set_op_attrs(bio, REQ_OP_WRITE, op_flags);
-#else
-	bio->bi_rw = WRITE | op_flags;
-#endif
 	bio->bi_end_io = vs_block_server_write_done;
 
 	if (pbuf.size < req->size) {
@@ -891,11 +836,7 @@ static int vs_block_server_io_req_write(struct vs_server_block_state *state,
 		/* We need a bounce buffer. First set up the bvecs. */
 		int size = pbuf.size;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
 		bio->bi_iter.bi_size = size;
-#else
-		bio->bi_size = size;
-#endif
 
 		while (size > 0) {
 			struct bio_vec *bvec = &bio->bi_io_vec[bio->bi_vcnt];
@@ -938,12 +879,8 @@ static int vs_block_server_io_req_write(struct vs_server_block_state *state,
 	return 0;
 
 fail_bio:
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-	bio->bi_error = err;
+	bio->bi_status = err;
 	bio_endio(bio);
-#else
-	bio_endio(bio, err);
-#endif
 	return 0;
 }
 
@@ -1107,11 +1044,15 @@ vs_block_server_alloc(struct vs_service_device *service)
 	 * 4 in all mainline kernels). That possibility is the only reason we
 	 * can't enable rx_atomic for this driver.
 	 */
-	server->bioset = bioset_create(min_t(unsigned, service->recv_quota,
+	server->bioset = kzalloc(sizeof(struct bio_set), GFP_KERNEL);
+	if (!server->bioset)
+		goto fail_create_bioset;
+
+	err = bioset_init(server->bioset, min_t(unsigned, service->recv_quota,
 				VSERVICE_BLOCK_IO_READ_MAX_PENDING +
 				VSERVICE_BLOCK_IO_WRITE_MAX_PENDING),
-			offsetof(struct block_server_request, bio));
-	if (!server->bioset) {
+			offsetof(struct block_server_request, bio), BIOSET_NEED_BVECS);
+	if (err) {
 		dev_err(&service->dev,
 			"Failed to allocate bioset for service %s\n",
 			service->name);
@@ -1146,7 +1087,7 @@ static void vs_block_server_release(struct vs_server_block_state *state)
 	sysfs_remove_group(&server->service->dev.kobj,
 			   &vs_block_server_attr_group);
 
-	bioset_free(server->bioset);
+	bioset_exit(server->bioset);
 
 	kfree(server);
 }

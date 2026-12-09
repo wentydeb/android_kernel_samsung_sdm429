@@ -1,4 +1,5 @@
-/* Copyright (c) 2014-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2014-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -9,7 +10,7 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
-#define pr_fmt(fmt) "CAM-SMMU %s:%d " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "CAM-SMMU %s:%d\n" fmt, __func__, __LINE__
 
 #include <linux/module.h>
 #include <linux/dma-buf.h>
@@ -26,6 +27,7 @@
 #include <soc/qcom/scm.h>
 #include <soc/qcom/secure_buffer.h>
 #include <msm_camera_tz_util.h>
+#include <linux/ion_kernel.h>
 #include "cam_smmu_api.h"
 
 #define SCRATCH_ALLOC_START SZ_128K
@@ -96,7 +98,7 @@ struct scratch_mapping {
 
 struct cam_context_bank_info {
 	struct device *dev;
-	struct dma_iommu_mapping *mapping;
+	struct iommu_domain *domain;
 	enum iommu_attr attr;
 	dma_addr_t va_start;
 	size_t va_len;
@@ -120,6 +122,7 @@ struct cam_iommu_cb_set {
 	struct cam_context_bank_info *cb_info;
 	u32 cb_num;
 	u32 cb_init_count;
+	bool camera_secure_sid;
 	struct work_struct smmu_work;
 	struct mutex payload_list_lock;
 	struct list_head payload_list;
@@ -146,8 +149,9 @@ struct cam_dma_buff_info {
 };
 
 struct cam_sec_buff_info {
-	struct ion_handle *i_hdl;
-	struct ion_client *i_client;
+	struct dma_buf *dmabuf;
+	struct dma_buf_attachment *attach;
+	struct sg_table *table;
 	enum dma_data_direction dir;
 	int ref_count;
 	dma_addr_t paddr;
@@ -249,7 +253,7 @@ static void cam_smmu_print_list(int idx)
 {
 	struct cam_dma_buff_info *mapping;
 
-	pr_err("index = %d ", idx);
+	pr_err("index = %d\n", idx);
 	list_for_each_entry(mapping,
 		&iommu_cb_set.cb_info[idx].smmu_buf_list, list) {
 		pr_err("ion_fd = %d, paddr= 0x%pK, len = %u\n",
@@ -266,7 +270,7 @@ static void cam_smmu_print_table(void)
 		pr_err("i= %d, handle= %d, name_addr=%pK\n", i,
 			   (int)iommu_cb_set.cb_info[i].handle,
 			   (void *)iommu_cb_set.cb_info[i].name);
-		pr_err("dev = %pK ", iommu_cb_set.cb_info[i].dev);
+		pr_err("dev = %pK\n", iommu_cb_set.cb_info[i].dev);
 	}
 }
 
@@ -439,7 +443,7 @@ static int cam_smmu_translate_dir_to_iommu_dir(
 	default:
 		pr_err("Error: Direction is invalid. dir = %d\n", dir);
 		break;
-	};
+	}
 	return IOMMU_INVALID_DIR;
 }
 
@@ -525,9 +529,11 @@ static int cam_smmu_attach_device(int idx)
 {
 	int rc;
 	struct cam_context_bank_info *cb = &iommu_cb_set.cb_info[idx];
+	struct iommu_domain *domain =
+		iommu_cb_set.cb_info[idx].domain;
 
 	/* attach the mapping to device */
-	rc = arm_iommu_attach_device(cb->dev, cb->mapping);
+	rc = iommu_attach_device(domain, cb->dev);
 	if (rc < 0) {
 		pr_err("Error: ARM IOMMU attach failed. ret = %d\n", rc);
 		return -ENODEV;
@@ -588,7 +594,7 @@ static int cam_smmu_init_scratch_map(struct scratch_mapping *scratch_map,
 
 	if (!count) {
 		err = -EINVAL;
-		pr_err("Error: wrong size passed, page count can't be zero");
+		pr_err("Error: wrong size passed, page count can't be zero\n");
 		goto bail;
 	}
 
@@ -781,26 +787,32 @@ static int cam_smmu_send_syscall_cpp_intf(int vmid, int idx)
 	int rc = 0;
 	struct scm_desc desc = {0};
 	struct cam_context_bank_info *cb = &iommu_cb_set.cb_info[idx];
-	uint32_t sid_info;
+	uint32_t *sid_info = NULL;
+
+	sid_info = kzalloc(sizeof(uint32_t) * 1, GFP_KERNEL);
+	if (!sid_info)
+		return -ENOMEM;
 
 
-	sid_info = cb->sids[0]; /* CPP SID */
+	sid_info[0] = cb->sids[0]; /* CPP SID */
 
 	desc.arginfo = SCM_ARGS(4, SCM_VAL, SCM_RW, SCM_VAL, SCM_VAL);
 	desc.args[0] = CAMERA_DEVICE_ID;
-	desc.args[1] = SCM_BUFFER_PHYS(&sid_info);
+	desc.args[1] = SCM_BUFFER_PHYS(sid_info);
 	desc.args[2] = sizeof(uint32_t);
 	desc.args[3] = vmid;
 	/*
 	 * Syscall to hypervisor to switch CPP SID's
 	 * between secure and non-secure contexts
 	 */
-	dmac_flush_range(&sid_info, &sid_info + 1);
+	dmac_flush_range(sid_info, sid_info + 1);
 	if (scm_call2(SCM_SIP_FNID(SCM_SVC_MP, SECURE_SYSCALL_ID),
 			&desc)){
 		pr_err("call to hypervisor failed\n");
+		kfree(sid_info);
 		return -EINVAL;
 	}
+	kfree(sid_info);
 	return rc;
 }
 
@@ -842,6 +854,8 @@ static int cam_smmu_send_syscall_pix_intf(int vmid, int idx)
 static int cam_smmu_detach_device(int idx)
 {
 	struct cam_context_bank_info *cb = &iommu_cb_set.cb_info[idx];
+	struct iommu_domain *domain =
+		iommu_cb_set.cb_info[idx].domain;
 
 	if (!list_empty_careful(&iommu_cb_set.cb_info[idx].smmu_buf_list)) {
 		pr_err("Client %s buffer list is not clean!\n",
@@ -851,7 +865,7 @@ static int cam_smmu_detach_device(int idx)
 	}
 
 	/* detach the mapping to device */
-	arm_iommu_detach_device(cb->dev);
+	iommu_detach_device(domain, cb->dev);
 	iommu_cb_set.cb_info[idx].state = CAM_SMMU_DETACH;
 	return 0;
 }
@@ -882,9 +896,7 @@ static int cam_smmu_attach_sec_cpp(int idx)
 		 * entered the secure mode.
 		 */
 	}
-
 	iommu_cb_set.cb_info[idx].state = CAM_SMMU_ATTACH;
-
 	return 0;
 }
 
@@ -921,34 +933,35 @@ static int cam_smmu_attach_sec_vfe_ns_stats(int idx)
 {
 	int32_t rc = 0;
 
-	/*
-	 *When switching to secure, for secure pix and non-secure stats
-	 *localizing scm/attach of non-secure SID's in attach secure
-	 */
-	if (cam_smmu_send_syscall_pix_intf(VMID_CP_CAMERA, idx)) {
-		pr_err("error: syscall failed\n");
-		return -EINVAL;
+	if (!iommu_cb_set.camera_secure_sid) {
+		/*
+		 *When switching to secure, for secure pix and non-secure stats
+		 *localizing scm/attach of non-secure SID's in attach secure
+		 */
+		if (cam_smmu_send_syscall_pix_intf(VMID_CP_CAMERA, idx)) {
+			pr_err("error: syscall failed\n");
+			return -EINVAL;
+		}
 	}
-
 	if (iommu_cb_set.cb_info[idx].state != CAM_SMMU_ATTACH) {
 		if (cam_smmu_attach(idx)) {
 			pr_err("error: failed to attach\n");
 			return -EINVAL;
 		}
 	}
-
-	rc = msm_camera_tz_set_mode(MSM_CAMERA_TZ_MODE_SECURE,
-		MSM_CAMERA_TZ_HW_BLOCK_ISP);
-	if (rc != 0) {
-		pr_err("secure mode TA notification for vfe unsuccessful, rc %d\n",
-			rc);
-		/*
-		 * Although the TA notification failed, the flow should proceed
-		 * without returning an error as at this point vfe had already
-		 * entered the secure mode
-		 */
+	if (!iommu_cb_set.camera_secure_sid) {
+		rc = msm_camera_tz_set_mode(MSM_CAMERA_TZ_MODE_SECURE,
+			MSM_CAMERA_TZ_HW_BLOCK_ISP);
+		if (rc != 0) {
+			pr_err("secure mode TA notify vfe unsuccessful rc %d\n",
+				rc);
+			/*
+			 * Although the TA notification failed, the flow should
+			 * proceed without returning an error as at this point
+			 * vfe had already entered the secure mode
+			 */
+		}
 	}
-
 	return 0;
 }
 
@@ -956,18 +969,20 @@ static int cam_smmu_detach_sec_vfe_ns_stats(int idx)
 {
 	int32_t rc = 0;
 
-	rc = msm_camera_tz_set_mode(MSM_CAMERA_TZ_MODE_NON_SECURE,
-		MSM_CAMERA_TZ_HW_BLOCK_ISP);
-	if (rc != 0) {
-		pr_err("secure mode TA notification for vfe unsuccessful, rc %d\n",
-			rc);
-		/*
-		 * Although the TA notification failed, the flow should proceed
-		 * without returning an error, as at this point vfe is in secure
-		 * mode and should be switched to non-secure regardless
-		 */
+	if (!iommu_cb_set.camera_secure_sid) {
+		rc = msm_camera_tz_set_mode(MSM_CAMERA_TZ_MODE_NON_SECURE,
+			MSM_CAMERA_TZ_HW_BLOCK_ISP);
+		if (rc != 0) {
+			pr_err("secure mode TA notify vfe unsuccessful rc %d\n",
+				rc);
+			/*
+			 * Although the TA notification failed, the flow should
+			 * proceed without returning an error, as at this point
+			 * vfe is in secure mode and should be switched to
+			 * non-secure regardless
+			 */
+		}
 	}
-
 	/*
 	 *While exiting from secure mode for secure pix and non-secure stats,
 	 *localizing detach/scm of non-secure SID's to detach secure
@@ -978,10 +993,11 @@ static int cam_smmu_detach_sec_vfe_ns_stats(int idx)
 			return -ENODEV;
 		}
 	}
-
-	if (cam_smmu_send_syscall_pix_intf(VMID_HLOS, idx)) {
-		pr_err("error: syscall failed\n");
-		return -EINVAL;
+	if (!iommu_cb_set.camera_secure_sid) {
+		if (cam_smmu_send_syscall_pix_intf(VMID_HLOS, idx)) {
+			pr_err("error: syscall failed\n");
+			return -EINVAL;
+		}
 	}
 	return 0;
 }
@@ -1024,14 +1040,6 @@ static int cam_smmu_map_buffer_and_add_to_list(int idx, int ion_fd,
 		goto err_detach;
 	}
 
-	rc = msm_dma_map_sg_lazy(iommu_cb_set.cb_info[idx].dev, table->sgl,
-			table->nents, dma_dir, buf);
-	if (rc != table->nents) {
-		pr_err("Error: msm_dma_map_sg_lazy failed\n");
-		rc = -ENOMEM;
-		goto err_unmap_sg;
-	}
-
 	if (table->sgl) {
 		CDBG("DMA buf: %pK, device: %pK, attach: %pK, table: %pK\n",
 				(void *)buf,
@@ -1043,27 +1051,27 @@ static int cam_smmu_map_buffer_and_add_to_list(int idx, int ion_fd,
 	} else {
 		rc = -EINVAL;
 		pr_err("Error: table sgl is null\n");
-		goto err_map_addr;
+		goto err_unmap_sg;
 	}
 
 	/* fill up mapping_info */
 	mapping_info = kzalloc(sizeof(struct cam_dma_buff_info), GFP_KERNEL);
 	if (!mapping_info) {
 		rc = -ENOSPC;
-		goto err_map_addr;
+		goto err_unmap_sg;
 	}
 	mapping_info->ion_fd = ion_fd;
 	mapping_info->buf = buf;
 	mapping_info->attach = attach;
 	mapping_info->table = table;
 	mapping_info->paddr = sg_dma_address(table->sgl);
-	mapping_info->len = (size_t)sg_dma_len(table->sgl);
+	mapping_info->len = (size_t)buf->size;
 	mapping_info->dir = dma_dir;
 	mapping_info->ref_count = 1;
 
 	/* return paddr and len to client */
 	*paddr_ptr = sg_dma_address(table->sgl);
-	*len_ptr = (size_t)sg_dma_len(table->sgl);
+	*len_ptr = (size_t)buf->size;
 
 	if (!*paddr_ptr || !*len_ptr) {
 		pr_err("Error: Space Allocation failed!\n");
@@ -1081,11 +1089,7 @@ static int cam_smmu_map_buffer_and_add_to_list(int idx, int ion_fd,
 	return 0;
 
 err_mapping_info:
-	kzfree(mapping_info);
-err_map_addr:
-	msm_dma_unmap_sg(iommu_cb_set.cb_info[idx].dev,
-		table->sgl, table->nents,
-		dma_dir, buf);
+	kfree(mapping_info);
 err_unmap_sg:
 	dma_buf_unmap_attachment(attach, table, dma_dir);
 err_detach:
@@ -1102,7 +1106,7 @@ static int cam_smmu_unmap_buf_and_remove_from_list(
 {
 	if ((!mapping_info->buf) || (!mapping_info->table) ||
 		(!mapping_info->attach)) {
-		pr_err("Error: Invalid params dev = %pK, table = %pK",
+		pr_err("Error: Invalid params dev = %pK, table = %pK\n",
 			(void *)iommu_cb_set.cb_info[idx].dev,
 			(void *)mapping_info->table);
 		pr_err("Error:dma_buf = %pK, attach = %pK\n",
@@ -1112,9 +1116,6 @@ static int cam_smmu_unmap_buf_and_remove_from_list(
 	}
 
 	/* iommu buffer clean up */
-	msm_dma_unmap_sg(iommu_cb_set.cb_info[idx].dev,
-		mapping_info->table->sgl, mapping_info->table->nents,
-		mapping_info->dir, mapping_info->buf);
 	dma_buf_unmap_attachment(mapping_info->attach,
 		mapping_info->table, mapping_info->dir);
 	dma_buf_detach(mapping_info->buf, mapping_info->attach);
@@ -1213,7 +1214,7 @@ int cam_smmu_set_attr(int handle, uint32_t flags, int32_t *data)
 	}
 
 	if (iommu_cb_set.cb_info[idx].state == CAM_SMMU_DETACH) {
-		domain = iommu_cb_set.cb_info[idx].mapping->domain;
+		domain = iommu_cb_set.cb_info[idx].domain;
 		cb = &iommu_cb_set.cb_info[idx];
 		cb->attr |= flags;
 		/* set attributes */
@@ -1237,6 +1238,9 @@ int cam_smmu_ops(int handle, enum cam_smmu_ops_param ops)
 	int ret = 0, idx;
 
 	CDBG("E: ops = %d\n", ops);
+	if (iommu_cb_set.camera_secure_sid)
+		return ret;
+
 	idx = GET_SMMU_TABLE_IDX(handle);
 	if (handle == HANDLE_INIT || idx < 0 || idx >= iommu_cb_set.cb_num) {
 		pr_err("Error: handle or index invalid. idx = %d hdl = %x\n",
@@ -1337,7 +1341,7 @@ static int cam_smmu_alloc_scratch_buffer_add_to_list(int idx,
 
 
 	/* Get the domain from within our cb_set struct and map it*/
-	domain = iommu_cb_set.cb_info[idx].mapping->domain;
+	domain = iommu_cb_set.cb_info[idx].domain;
 
 	rc = cam_smmu_alloc_scratch_va(&iommu_cb_set.cb_info[idx].scratch_map,
 					virt_len, &iova);
@@ -1352,7 +1356,7 @@ static int cam_smmu_alloc_scratch_buffer_add_to_list(int idx,
 			  table->sgl,
 			  table->nents,
 			  iommu_dir) != virt_len) {
-		pr_err("iommu_map_sg() failed");
+		pr_err("iommu_map_sg() failed\n");
 		goto err_iommu_map;
 	}
 
@@ -1388,7 +1392,8 @@ static int cam_smmu_alloc_scratch_buffer_add_to_list(int idx,
 err_mapping_info:
 	unmapped = iommu_unmap(domain, iova,  virt_len);
 	if (unmapped != virt_len)
-		pr_err("Unmapped only %zx instead of %zx", unmapped, virt_len);
+		pr_err("Unmapped only %zx instead of %zx\n",
+			unmapped, virt_len);
 err_iommu_map:
 	__free_pages(sg_page(table->sgl), get_order(phys_len));
 err_page_alloc:
@@ -1406,12 +1411,12 @@ static int cam_smmu_free_scratch_buffer_remove_from_list(
 	int rc = 0;
 	size_t unmapped;
 	struct iommu_domain *domain =
-		iommu_cb_set.cb_info[idx].mapping->domain;
+		iommu_cb_set.cb_info[idx].domain;
 	struct scratch_mapping *scratch_map =
 		&iommu_cb_set.cb_info[idx].scratch_map;
 
 	if (!mapping_info->table) {
-		pr_err("Error: Invalid params: dev = %pK, table = %pK, ",
+		pr_err("Error: Invalid params: dev = %pK, table = %pK,\n",
 				(void *)iommu_cb_set.cb_info[idx].dev,
 				(void *)mapping_info->table);
 		return -EINVAL;
@@ -1420,7 +1425,7 @@ static int cam_smmu_free_scratch_buffer_remove_from_list(
 	/* Clean up the mapping_info struct from the list */
 	unmapped = iommu_unmap(domain, mapping_info->paddr, mapping_info->len);
 	if (unmapped != mapping_info->len)
-		pr_err("Unmapped only %zx instead of %zx",
+		pr_err("Unmapped only %zx instead of %zx\n",
 				unmapped, mapping_info->len);
 
 	rc = cam_smmu_free_scratch_va(scratch_map,
@@ -1458,7 +1463,7 @@ int cam_smmu_get_phy_addr_scratch(int handle,
 	}
 
 	if (virt_len < phys_len) {
-		pr_err("Error: virt_len > phys_len");
+		pr_err("Error: virt_len > phys_len\n");
 		return -EINVAL;
 	}
 
@@ -1502,13 +1507,13 @@ int cam_smmu_get_phy_addr_scratch(int handle,
 	}
 
 	if (!IS_ALIGNED(virt_len, PAGE_SIZE)) {
-		pr_err("Requested scratch buffer length not page aligned");
+		pr_err("Requested scratch buffer length not page aligned\n");
 		rc = -EINVAL;
 		goto error;
 	}
 
 	if (!IS_ALIGNED(virt_len, phys_len)) {
-		pr_err("Requested virtual length not aligned with physical length");
+		pr_err("Requested virtual length not aligned with physical length\n");
 		rc = -EINVAL;
 		goto error;
 	}
@@ -1552,7 +1557,7 @@ int cam_smmu_put_phy_addr_scratch(int handle,
 	}
 
 	if (!iommu_cb_set.cb_info[idx].scratch_buf_support) {
-		pr_err("Error: Context bank does not support scratch buffers");
+		pr_err("Error: Context bank does not support scratch buffers\n");
 		rc = -EINVAL;
 		goto handle_err;
 	}
@@ -1579,12 +1584,13 @@ handle_err:
 }
 
 int cam_smmu_alloc_get_stage2_scratch_mem(int handle,
-		enum cam_smmu_map_dir dir, struct ion_client *client,
-		struct ion_handle **sc_handle, ion_phys_addr_t *addr,
-		size_t *len_ptr)
+		enum cam_smmu_map_dir dir, struct dma_buf **dmabuf,
+		dma_addr_t *addr, size_t *len_ptr)
 {
 	int idx, rc = 0;
 	enum dma_data_direction dma_dir;
+	struct dma_buf_attachment *attach = NULL;
+	struct sg_table *table = NULL;
 
 	dma_dir = cam_smmu_translate_dir(dir);
 	if (dma_dir == DMA_NONE) {
@@ -1608,38 +1614,45 @@ int cam_smmu_alloc_get_stage2_scratch_mem(int handle,
 				iommu_cb_set.cb_info[idx].name);
 		return -EINVAL;
 	}
-	*sc_handle = ion_alloc(client, SZ_2M, SZ_2M,
-				ION_HEAP(ION_SECURE_DISPLAY_HEAP_ID),
+	*dmabuf = ion_alloc(SZ_2M, ION_HEAP(ION_SECURE_DISPLAY_HEAP_ID),
 				ION_FLAG_SECURE | ION_FLAG_CP_CAMERA);
-	if (IS_ERR_OR_NULL((void *) (*sc_handle))) {
-		rc = -ENOMEM;
-		goto err_ion_handle;
+	if (IS_ERR_OR_NULL(*dmabuf))
+		return -ENOMEM;
+
+	attach = dma_buf_attach(*dmabuf, iommu_cb_set.cb_info[idx].dev);
+	if (IS_ERR_OR_NULL(attach)) {
+		pr_err("Error: dma buf attach failed\n");
+		rc = PTR_ERR(attach);
+		goto err_put;
+	}
+
+	attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+
+	table = dma_buf_map_attachment(attach, dma_dir);
+	if (IS_ERR_OR_NULL(table)) {
+		pr_err("Error: dma buf map attachment failed\n");
+		rc = PTR_ERR(table);
+		goto err_detach;
 	}
 
 	/* return addr and len to client */
-	rc = ion_phys(client, *sc_handle, addr, len_ptr);
-	if (rc) {
-		pr_err("%s: ION Get Physical failed, rc = %d\n",
-					__func__, rc);
-		rc = -EINVAL;
-		goto err_ion_phys;
-	}
+	*addr = sg_phys(table->sgl);
+	*len_ptr = (size_t)sg_dma_len(table->sgl);
 
 	CDBG("dev = %pK, paddr= %pK, len = %u\n",
 		(void *)iommu_cb_set.cb_info[idx].dev,
 		(void *)*addr, (unsigned int)*len_ptr);
 	return rc;
 
-err_ion_phys:
-	ion_free(client, *sc_handle);
+err_detach:
+	dma_buf_detach(*dmabuf, attach);
+err_put:
+	dma_buf_put(*dmabuf);
 
-err_ion_handle:
-	*sc_handle = NULL;
 	return rc;
 }
 
-int cam_smmu_free_stage2_scratch_mem(int handle,
-	struct ion_client *client, struct ion_handle *sc_handle)
+int cam_smmu_free_stage2_scratch_mem(int handle, struct dma_buf *dmabuf)
 {
 	int idx = 0;
 	/* find index in the iommu_cb_set.cb_info */
@@ -1649,7 +1662,7 @@ int cam_smmu_free_stage2_scratch_mem(int handle,
 			idx, handle);
 		return -EINVAL;
 	}
-	ion_free(client, sc_handle);
+	dma_buf_put(dmabuf);
 	return 0;
 }
 
@@ -1657,11 +1670,27 @@ static int cam_smmu_secure_unmap_buf_and_remove_from_list(
 		struct cam_sec_buff_info *mapping_info,
 		int idx)
 {
-	if (!mapping_info) {
-		pr_err("Error: List doesn't exist\n");
+	if ((!mapping_info->dmabuf) || (!mapping_info->table) ||
+		(!mapping_info->attach)) {
+		pr_err("Error: Invalid params dev = %pK, table = %pK\n",
+			(void *)iommu_cb_set.cb_info[idx].dev,
+			(void *)mapping_info->table);
+		pr_err("Error:dma_buf = %pK, attach = %pK\n",
+			(void *)mapping_info->dmabuf,
+			(void *)mapping_info->attach);
 		return -EINVAL;
 	}
-	ion_free(mapping_info->i_client, mapping_info->i_hdl);
+
+	/* skip cache operations */
+	mapping_info->attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+
+	/* iommu buffer clean up */
+	dma_buf_unmap_attachment(mapping_info->attach,
+	mapping_info->table, mapping_info->dir);
+	dma_buf_detach(mapping_info->dmabuf, mapping_info->attach);
+	dma_buf_put(mapping_info->dmabuf);
+	mapping_info->dmabuf = NULL;
+
 	list_del_init(&mapping_info->list);
 
 	/* free one buffer */
@@ -1721,12 +1750,13 @@ put_addr_end:
 EXPORT_SYMBOL(cam_smmu_put_stage2_phy_addr);
 
 static int cam_smmu_map_stage2_buffer_and_add_to_list(int idx, int ion_fd,
-		 enum dma_data_direction dma_dir, struct ion_client *client,
-		 dma_addr_t *paddr_ptr,
+		 enum dma_data_direction dma_dir, dma_addr_t *paddr_ptr,
 		 size_t *len_ptr)
 {
 	int rc = 0;
-	struct ion_handle *i_handle = NULL;
+	struct dma_buf *dmabuf = NULL;
+	struct dma_buf_attachment *attach = NULL;
+	struct sg_table *table = NULL;
 	struct cam_sec_buff_info *mapping_info;
 
 
@@ -1740,19 +1770,34 @@ static int cam_smmu_map_stage2_buffer_and_add_to_list(int idx, int ion_fd,
 		return -EINVAL;
 	}
 
-	i_handle = ion_import_dma_buf_fd(client, ion_fd);
-	if (IS_ERR_OR_NULL((void *)(i_handle))) {
-		pr_err("%s: ion import dma buffer failed\n", __func__);
+	dmabuf = dma_buf_get(ion_fd);
+	if (IS_ERR_OR_NULL((void *)(dmabuf))) {
+		pr_err("Error: dma buf get failed\n");
+		return -EINVAL;
+	}
+
+	/*
+	 * ion_phys() is deprecated. call dma_buf_attach() and
+	 * dma_buf_map_attachment() to get the buffer's physical
+	 * address.
+	 */
+	attach = dma_buf_attach(dmabuf, iommu_cb_set.cb_info[idx].dev);
+	if (IS_ERR_OR_NULL(attach)) {
+		pr_err("Error: dma buf attach failed\n");
+		return -EINVAL;
+	}
+
+	attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+
+	table = dma_buf_map_attachment(attach, dma_dir);
+	if (IS_ERR_OR_NULL(table)) {
+		pr_err("Error: dma buf map attachment failed\n");
 		return -EINVAL;
 	}
 
 	/* return addr and len to client */
-	rc = ion_phys(client, i_handle, paddr_ptr, len_ptr);
-	if (rc) {
-		pr_err("%s: ION Get Physical failed, rc = %d\n",
-					__func__, rc);
-		return -EINVAL;
-	}
+	*paddr_ptr = sg_phys(table->sgl);
+	*len_ptr = (size_t)sg_dma_len(table->sgl);
 
 	/* fill up mapping_info */
 	mapping_info = kzalloc(sizeof(struct cam_sec_buff_info), GFP_KERNEL);
@@ -1764,8 +1809,9 @@ static int cam_smmu_map_stage2_buffer_and_add_to_list(int idx, int ion_fd,
 	mapping_info->len = *len_ptr;
 	mapping_info->dir = dma_dir;
 	mapping_info->ref_count = 1;
-	mapping_info->i_hdl = i_handle;
-	mapping_info->i_client = client;
+	mapping_info->dmabuf = dmabuf;
+	mapping_info->attach = attach;
+	mapping_info->table = table;
 
 	CDBG("ion_fd = %d, dev = %pK, paddr= %pK, len = %u\n", ion_fd,
 			(void *)iommu_cb_set.cb_info[idx].dev,
@@ -1779,7 +1825,7 @@ static int cam_smmu_map_stage2_buffer_and_add_to_list(int idx, int ion_fd,
 
 int cam_smmu_get_stage2_phy_addr(int handle,
 		int ion_fd, enum cam_smmu_map_dir dir,
-		struct ion_client *client, ion_phys_addr_t *paddr_ptr,
+		dma_addr_t *paddr_ptr,
 		size_t *len_ptr)
 {
 	int idx, rc;
@@ -1831,7 +1877,7 @@ int cam_smmu_get_stage2_phy_addr(int handle,
 		goto get_addr_end;
 	}
 	rc = cam_smmu_map_stage2_buffer_and_add_to_list(idx, ion_fd, dma_dir,
-			client, paddr_ptr, len_ptr);
+			paddr_ptr, len_ptr);
 	if (rc < 0) {
 		pr_err("Error: mapping or add list fail\n");
 		goto get_addr_end;
@@ -2007,11 +2053,10 @@ static void cam_smmu_release_cb(struct platform_device *pdev)
 	int i = 0;
 
 	for (i = 0; i < iommu_cb_set.cb_num; i++) {
-		arm_iommu_detach_device(iommu_cb_set.cb_info[i].dev);
-		arm_iommu_release_mapping(iommu_cb_set.cb_info[i].mapping);
+		iommu_detach_device(iommu_cb_set.cb_info[i].domain,
+				iommu_cb_set.cb_info[i].dev);
 	}
 
-	devm_kfree(&pdev->dev, iommu_cb_set.cb_info);
 	iommu_cb_set.cb_num = 0;
 }
 
@@ -2046,12 +2091,11 @@ static int cam_smmu_setup_cb(struct cam_context_bank_info *cb,
 		cb->va_start = SZ_128K;
 		cb->va_len = VA_SPACE_END - SZ_128M;
 	}
-
 	/* create a virtual mapping */
-	cb->mapping = arm_iommu_create_mapping(&platform_bus_type,
-		cb->va_start, cb->va_len);
-	if (IS_ERR(cb->mapping)) {
-		pr_err("Error: create mapping Failed\n");
+	cb->domain = iommu_get_domain_for_dev(cb->dev);
+	if (IS_ERR(cb->domain)) {
+		pr_err("iommu get domain for dev: %s failed\n",
+			dev_name(cb->dev));
 		rc = -ENODEV;
 		goto end;
 	}
@@ -2065,19 +2109,24 @@ static int cam_smmu_populate_sids(struct device *dev,
 	struct cam_context_bank_info *cb)
 {
 	int i, j, rc = 0;
-	unsigned int cnt = 0;
+	unsigned int cnt = 0, iommu_cells_cnt = 0;
 	const void *property;
 
 	/* set the name of the context bank */
 	property = of_get_property(dev->of_node, "iommus", &cnt);
 	cnt /= 4;
-	for (i = 0, j = 0; i < cnt; i = i + 3, j++) {
+	rc = of_property_read_u32_index(dev->of_node, "iommu-cells", 0,
+		&iommu_cells_cnt);
+	if (rc < 0)
+		pr_err("invalid iommu-cells count : %d\n", rc);
+	iommu_cells_cnt++;
+	for (i = 0, j = 0; i < cnt; i = i + iommu_cells_cnt, j++) {
 		rc = of_property_read_u32_index(dev->of_node,
 			"iommus", i + 1, &cb->sids[j]);
 		if (rc < 0)
 			pr_err("misconfiguration, can't fetch SID\n");
 
-		pr_err("__debug cnt = %d, cb->name: :%s sid [%d] = %d\n,",
+		pr_err("__debug cnt = %d, cb->name: :%s sid [%d] = %d\n",
 			cnt, cb->name, j, cb->sids[j]);
 	}
 	return rc;
@@ -2188,9 +2237,15 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 	if (rc < 0)
 		pr_err("Error: failed to setup cb : %s\n", cb->name);
 
-	iommu_set_fault_handler(cb->mapping->domain,
+	iommu_set_fault_handler(cb->domain,
 			cam_smmu_iommu_fault_handler,
 			(void *)cb->name);
+
+	if (iommu_cb_set.camera_secure_sid) {
+		rc = cam_smmu_attach(iommu_cb_set.cb_init_count);
+		if (rc)
+			pr_err("Error: SMMU attach failed for %s\n", cb->name);
+	}
 
 	/* increment count to next bank */
 	iommu_cb_set.cb_init_count++;
@@ -2232,6 +2287,11 @@ static int cam_smmu_probe(struct platform_device *pdev)
 		return rc;
 	}
 
+	if (of_property_read_bool(dev->of_node, "qcom,camera-secure-sid"))
+		iommu_cb_set.camera_secure_sid = true;
+	else
+		iommu_cb_set.camera_secure_sid = false;
+
 	/* probe thru all the subdevices */
 	rc = of_platform_populate(pdev->dev.of_node, msm_cam_smmu_dt_match,
 				NULL, &pdev->dev);
@@ -2259,7 +2319,6 @@ static struct platform_driver cam_smmu_driver = {
 	.remove = cam_smmu_remove,
 	.driver = {
 		.name = "msm_cam_smmu",
-		.owner = THIS_MODULE,
 		.of_match_table = msm_cam_smmu_dt_match,
 	},
 };
@@ -2278,4 +2337,3 @@ module_init(cam_smmu_init_module);
 module_exit(cam_smmu_exit_module);
 MODULE_DESCRIPTION("MSM Camera SMMU driver");
 MODULE_LICENSE("GPL v2");
-

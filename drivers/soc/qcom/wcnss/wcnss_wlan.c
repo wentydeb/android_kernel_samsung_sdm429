@@ -1,13 +1,6 @@
-/* Copyright (c) 2011-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2011-2021, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -26,6 +19,7 @@
 #include <linux/delay.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
+#include <linux/of_platform.h>
 #include <linux/clk.h>
 #include <linux/ratelimit.h>
 #include <linux/kthread.h>
@@ -33,18 +27,21 @@
 #include <linux/uaccess.h>
 #include <linux/suspend.h>
 #include <linux/rwsem.h>
-#include <linux/qpnp/qpnp-adc.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm_qos.h>
 #include <linux/bitops.h>
 #include <linux/cdev.h>
 #include <linux/ipc_logging.h>
+#include <linux/sched/debug.h>
 #include <soc/qcom/socinfo.h>
+#include <linux/adc-tm-clients.h>
+#include <linux/iio/consumer.h>
+#include <linux/soc/qcom/smem_state.h>
+#include <dt-bindings/iio/qcom,spmi-vadc.h>
 
 #include <soc/qcom/subsystem_restart.h>
 #include <soc/qcom/subsystem_notif.h>
 
-#include <soc/qcom/smd.h>
 
 #define DEVICE "wcnss_wlan"
 #define CTRL_DEVICE "wcnss_ctrl"
@@ -68,6 +65,8 @@
 
 #define SUBSYS_NOTIF_MIN_INDEX	0
 #define SUBSYS_NOTIF_MAX_INDEX	9
+#define PROC_AWAKE_ID 12 /* 12th bit */
+#define AWAKE_BIT BIT(PROC_AWAKE_ID)
 char *wcnss_subsys_notif_type[] = {
 	"SUBSYS_BEFORE_SHUTDOWN",
 	"SUBSYS_AFTER_SHUTDOWN",
@@ -92,10 +91,6 @@ MODULE_PARM_DESC(has_calibrated_data, "whether calibrated data file available");
 static int has_autodetect_xo = WCNSS_CONFIG_UNSPECIFIED;
 module_param(has_autodetect_xo, int, 0644);
 MODULE_PARM_DESC(has_autodetect_xo, "Perform auto detect to configure IRIS XO");
-
-static int do_not_cancel_vote = WCNSS_CONFIG_UNSPECIFIED;
-module_param(do_not_cancel_vote, int, 0644);
-MODULE_PARM_DESC(do_not_cancel_vote, "Do not cancel votes for wcnss");
 
 static DEFINE_SPINLOCK(reg_spinlock);
 
@@ -210,6 +205,7 @@ static DEFINE_SPINLOCK(reg_spinlock);
 #define WCNSS_USR_CTRL_MSG_START  0x00000000
 #define WCNSS_USR_HAS_CAL_DATA    (WCNSS_USR_CTRL_MSG_START + 2)
 #define WCNSS_USR_WLAN_MAC_ADDR   (WCNSS_USR_CTRL_MSG_START + 3)
+#define WCNSS_MAX_USR_BT_PROFILE_IND_CMD_SIZE 64
 
 #define MAC_ADDRESS_STR "%02x:%02x:%02x:%02x:%02x:%02x"
 #define SHOW_MAC_ADDRESS_STR	"%02x:%02x:%02x:%02x:%02x:%02x\n"
@@ -256,6 +252,16 @@ struct wcnss_version {
 	unsigned char  revision;
 };
 
+struct wcnss_download_nv_resp {
+	struct smd_msg_hdr hdr;
+	u8 status;
+} __packed;
+
+struct wcnss_download_cal_data_resp {
+	struct smd_msg_hdr hdr;
+	u8 status;
+} __packed;
+
 struct wcnss_pmic_dump {
 	char reg_name[10];
 	u16 reg_addr;
@@ -268,12 +274,14 @@ static struct notifier_block wnb = {
 	.notifier_call = wcnss_notif_cb,
 };
 
-#define NVBIN_FILE "wlan/prima/WCNSS_qcom_wlan_nv.bin"
+#define NVBIN_FILE "wlan/prima/WCNSS_qcom_wlan_nv"
 
 /* On SMD channel 4K of maximum data can be transferred, including message
  * header, so NV fragment size as next multiple of 1Kb is 3Kb.
  */
 #define NV_FRAGMENT_SIZE  3072
+#define NVBIN_FILE_SIZE 64
+#define IRIS_VARIANT_SIZE 8
 #define MAX_CALIBRATED_DATA_SIZE  (64 * 1024)
 #define LAST_FRAGMENT        BIT(0)
 #define MESSAGE_TO_FOLLOW    BIT(1)
@@ -289,7 +297,7 @@ struct nvbin_dnld_req_params {
 	/* Fragment sequence number of the NV bin Image. NV Bin Image
 	 * might not fit into one message due to size limitation of
 	 * the SMD channel FIFO so entire NV blob is chopped into
-	 * multiple fragments starting with seqeunce number 0. The
+	 * multiple fragments starting with sequence number 0. The
 	 * last fragment is indicated by marking is_last_fragment field
 	 * to 1. At receiving side, NV blobs would be concatenated
 	 * together without any padding bytes in between.
@@ -361,6 +369,12 @@ struct vbatt_message {
 	struct vbatt_level vbatt;
 };
 
+struct rpmsg_event {
+	struct list_head list;
+	int len;
+	u8 data[];
+};
+
 static struct {
 	struct platform_device *pdev;
 	void		*pil;
@@ -374,14 +388,19 @@ static struct {
 	u32		wlan_rx_buff_count;
 	int		is_vsys_adc_channel;
 	int		is_a2xb_split_reg;
-	smd_channel_t	*smd_ch;
+	struct rpmsg_device *rpdev;
+	struct rpmsg_endpoint *channel;
+	/* rpmsg event list lock */
+	spinlock_t event_lock;
+	struct list_head event_list;
+	struct workqueue_struct *event_wq;
 	unsigned char	wcnss_version[WCNSS_VERSION_LEN];
 	unsigned char   fw_major;
 	unsigned char   fw_minor;
 	unsigned int	serial_number;
 	int		thermal_mitigation;
 	enum wcnss_hw_type	wcnss_hw_type;
-	void		(*tm_notify)(struct device *, int);
+	void		(*tm_notify)(struct device *dev, int val);
 	struct wcnss_wlan_config wlan_config;
 	struct delayed_work wcnss_work;
 	struct delayed_work vbatt_work;
@@ -390,7 +409,7 @@ static struct {
 	struct work_struct wcnssctrl_nvbin_dnld_work;
 	struct work_struct wcnssctrl_rx_work;
 	struct work_struct wcnss_vadc_work;
-	struct wakeup_source wcnss_wake_lock;
+	struct wakeup_source *wcnss_wake_lock;
 	void __iomem *msm_wcnss_base;
 	void __iomem *riva_ccu_base;
 	void __iomem *pronto_a2xb_base;
@@ -425,9 +444,10 @@ static struct {
 	/* dev control lock */
 	struct mutex ctrl_lock;
 	wait_queue_head_t read_wait;
-	struct qpnp_adc_tm_btm_param vbat_monitor_params;
-	struct qpnp_adc_tm_chip *adc_tm_dev;
-	struct qpnp_vadc_chip *vadc_dev;
+	struct adc_tm_param vbat_monitor_params;
+	struct adc_tm_chip *adc_tm_dev;
+	struct iio_channel *adc_channel;
+	u32 vph_pwr;
 	/* battery monitor lock */
 	struct mutex vbat_monitor_mutex;
 	u16 unsafe_ch_count;
@@ -451,15 +471,20 @@ static struct {
 	dev_t dev_ctrl, dev_node;
 	struct class *node_class;
 	struct cdev ctrl_dev, node_dev;
+	unsigned long state;
+	struct wcnss_driver_ops *ops;
+	struct qcom_smem_state *wake_state;
+	unsigned int wake_state_bit;
+	struct bt_profile_state bt_state;
+	u32 multi_sku;
+	char nv_name[NVBIN_FILE_SIZE];
+	u32 sw_pta;
 } *penv = NULL;
 
 static void *wcnss_ipc_log;
 
 #define IPC_NUM_LOG_PAGES	12
-#define wcnss_ipc_log_string(_x...) do {		\
-	if (wcnss_ipc_log)				\
-		ipc_log_string(wcnss_ipc_log, _x);	\
-	} while (0)
+#define wcnss_ipc_log_string(_x...)	ipc_log_string(wcnss_ipc_log, _x)
 
 void wcnss_log(enum wcnss_log_type type, const char *_fmt, ...)
 {
@@ -472,26 +497,26 @@ void wcnss_log(enum wcnss_log_type type, const char *_fmt, ...)
 	vaf.va = &args;
 	switch (type) {
 	case ERR:
-		pr_err("wcnss: %pV", &vaf);
+		pr_err("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 		break;
 	case WARN:
-		pr_warn("wcnss: %pV", &vaf);
+		pr_warn("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 		break;
 	case INFO:
-		pr_info("wcnss: %pV", &vaf);
+		pr_info("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 		break;
 	case DBG:
 #if defined(CONFIG_DYNAMIC_DEBUG)
-		pr_debug("wcnss: %pV", &vaf);
+		pr_debug("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 #elif defined(DEBUG)
-		pr_debug("wcnss: %pV", &vaf);
+		pr_debug("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 #else
-		pr_devel("wcnss: %pV", &vaf);
+		pr_devel("wcnss: %pV\n", &vaf);
 		wcnss_ipc_log_string("wcnss: %pV", &vaf);
 #endif
 		break;
@@ -500,7 +525,7 @@ void wcnss_log(enum wcnss_log_type type, const char *_fmt, ...)
 }
 EXPORT_SYMBOL(wcnss_log);
 
-static ssize_t wcnss_wlan_macaddr_store(struct device *dev,
+static ssize_t wcnss_mac_addr_store(struct device *dev,
 					struct device_attribute *attr,
 					const char *buf, size_t count)
 {
@@ -535,9 +560,9 @@ static ssize_t wcnss_wlan_macaddr_store(struct device *dev,
 	return count;
 }
 
-static ssize_t wcnss_wlan_macaddr_show(struct device *dev,
-				       struct device_attribute *attr,
-				       char *buf)
+static ssize_t wcnss_mac_addr_show(struct device *dev,
+				   struct device_attribute *attr,
+				   char *buf)
 {
 	if (!penv)
 		return -ENODEV;
@@ -548,12 +573,11 @@ static ssize_t wcnss_wlan_macaddr_show(struct device *dev,
 		penv->wlan_nv_mac_addr[4], penv->wlan_nv_mac_addr[5]);
 }
 
-static DEVICE_ATTR(wcnss_mac_addr, 0600, wcnss_wlan_macaddr_show,
-		   wcnss_wlan_macaddr_store);
+static DEVICE_ATTR_RW(wcnss_mac_addr);
 
-static ssize_t wcnss_thermal_mitigation_show(struct device *dev,
-					     struct device_attribute *attr,
-					     char *buf)
+static ssize_t thermal_mitigation_show(struct device *dev,
+				       struct device_attribute *attr,
+				       char *buf)
 {
 	if (!penv)
 		return -ENODEV;
@@ -561,9 +585,9 @@ static ssize_t wcnss_thermal_mitigation_show(struct device *dev,
 	return scnprintf(buf, PAGE_SIZE, "%u\n", penv->thermal_mitigation);
 }
 
-static ssize_t wcnss_thermal_mitigation_store(struct device *dev,
-					      struct device_attribute *attr,
-					      const char *buf, size_t count)
+static ssize_t thermal_mitigation_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
 {
 	int value;
 
@@ -578,8 +602,7 @@ static ssize_t wcnss_thermal_mitigation_store(struct device *dev,
 	return count;
 }
 
-static DEVICE_ATTR(thermal_mitigation, 0600, wcnss_thermal_mitigation_show,
-		   wcnss_thermal_mitigation_store);
+static DEVICE_ATTR_RW(thermal_mitigation);
 
 static ssize_t wcnss_version_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
@@ -590,7 +613,94 @@ static ssize_t wcnss_version_show(struct device *dev,
 	return scnprintf(buf, PAGE_SIZE, "%s", penv->wcnss_version);
 }
 
-static DEVICE_ATTR(wcnss_version, 0400, wcnss_version_show, NULL);
+static DEVICE_ATTR_RO(wcnss_version);
+
+static int wcnss_bt_profile_validate_cmd(char *dest_buf, size_t dest_buf_size,
+					 char const *source_buf,
+					 size_t source_buf_size)
+{
+	char *found;
+	int profile_idx = 0;
+
+	if (source_buf_size > (dest_buf_size - 1)) {
+		wcnss_log(ERR, "%s:Command length is larger than %zu bytes\n",
+			  __func__, dest_buf_size);
+		return -EINVAL;
+	}
+
+	/* sysfs already provides kernel space buffer so copy from user
+	 * is not needed. Doing this extra copy operation just to ensure
+	 * the local buf is properly null-terminated.
+	 */
+	strlcpy(dest_buf, source_buf, dest_buf_size);
+
+	/* default 'echo' cmd takes new line character to here */
+	if (dest_buf[source_buf_size - 1] == '\n')
+		dest_buf[source_buf_size - 1] = '\0';
+
+	while (profile_idx++ <= 4 && (found = strsep(&dest_buf, " ")) != NULL) {
+		if (profile_idx == 1 && !strcmp(found, "BT_ENABLED")) {
+			found = strsep(&dest_buf, " ");
+			penv->bt_state.bt_enabled = strcmp(found, "0");
+		} else if (profile_idx == 2 && !strcmp(found, "BT_ADV")) {
+			found = strsep(&dest_buf, " ");
+			penv->bt_state.bt_adv = strcmp(found, "0");
+		} else if (profile_idx == 3 && !strcmp(found, "BLE")) {
+			found = strsep(&dest_buf, " ");
+			penv->bt_state.bt_ble = strcmp(found, "0");
+		} else if (profile_idx == 4 && !strcmp(found, "A2DP")) {
+			found = strsep(&dest_buf, " ");
+			penv->bt_state.bt_a2dp = strcmp(found, "0");
+		} else if (profile_idx == 5 && !strcmp(found, "SCO")) {
+			found = strsep(&dest_buf, " ");
+			penv->bt_state.bt_sco = strcmp(found, "0");
+		} else {
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+static ssize_t bt_profile_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	char buf_local[WCNSS_MAX_USR_BT_PROFILE_IND_CMD_SIZE + 1];
+	int ret;
+
+	ret = wcnss_bt_profile_validate_cmd(buf_local, sizeof(buf_local),
+					    buf, count);
+	if (ret)
+		return -EINVAL;
+
+	if (penv->ops) {
+		ret = penv->ops->bt_profile_state(penv->ops->priv_data,
+						  &penv->bt_state);
+		if (ret)
+			return ret;
+	}
+
+	return count;
+}
+
+static ssize_t bt_profile_show(struct device *dev,
+			       struct device_attribute *attr,
+			       char *buf)
+{
+	if (!penv)
+		return -ENODEV;
+
+	return scnprintf(buf, PAGE_SIZE,
+			 "BT_ENABLED = %d\nBT_ADV = %d\nBLE = %d\nA2DP = %d\nSCO = %d\n",
+			 penv->bt_state.bt_enabled,
+			 penv->bt_state.bt_adv,
+			 penv->bt_state.bt_ble,
+			 penv->bt_state.bt_a2dp,
+			 penv->bt_state.bt_sco);
+}
+
+static DEVICE_ATTR_RW(bt_profile);
 
 /* wcnss_reset_fiq() is invoked when host drivers fails to
  * communicate with WCNSS over SMD; so logging these registers
@@ -1212,6 +1322,31 @@ void wcnss_reset_fiq(bool clk_chk_en)
 }
 EXPORT_SYMBOL(wcnss_reset_fiq);
 
+static struct attribute *wcnss_attrs[] = {
+	&dev_attr_thermal_mitigation.attr,
+	&dev_attr_wcnss_version.attr,
+	&dev_attr_wcnss_mac_addr.attr,
+	&dev_attr_bt_profile.attr,
+	NULL,
+};
+
+static struct attribute_group wcnss_attr_group = {
+	.attrs = wcnss_attrs,
+};
+
+static int wcnss_create_sysfs_link(struct device *dev)
+{
+	int ret = 0;
+
+	ret = sysfs_create_link(kernel_kobj, &dev->kobj, "wcnss");
+	if (ret) {
+		wcnss_log(ERR,
+			  "Failed to create wcnss link, err = %d\n",
+			  ret);
+	}
+
+	return ret;
+}
 static int wcnss_create_sysfs(struct device *dev)
 {
 	int ret;
@@ -1219,34 +1354,28 @@ static int wcnss_create_sysfs(struct device *dev)
 	if (!dev)
 		return -ENODEV;
 
-	ret = device_create_file(dev, &dev_attr_thermal_mitigation);
-	if (ret)
+	ret = devm_device_add_group(dev, &wcnss_attr_group);
+	if (ret) {
+		wcnss_log(ERR,
+			  "Failed to create wcnss device group, err = %d\n",
+			  ret);
 		return ret;
+	}
 
-	ret = device_create_file(dev, &dev_attr_wcnss_version);
-	if (ret)
-		goto remove_thermal;
-
-	ret = device_create_file(dev, &dev_attr_wcnss_mac_addr);
-	if (ret)
-		goto remove_version;
-
-	return 0;
-
-remove_version:
-	device_remove_file(dev, &dev_attr_wcnss_version);
-remove_thermal:
-	device_remove_file(dev, &dev_attr_thermal_mitigation);
-
+	wcnss_create_sysfs_link(dev);
 	return ret;
+}
+
+static void wcnss_remove_sysfs_link(void)
+{
+	sysfs_remove_link(kernel_kobj, "wcnss");
 }
 
 static void wcnss_remove_sysfs(struct device *dev)
 {
 	if (dev) {
-		device_remove_file(dev, &dev_attr_thermal_mitigation);
-		device_remove_file(dev, &dev_attr_wcnss_version);
-		device_remove_file(dev, &dev_attr_wcnss_mac_addr);
+		wcnss_remove_sysfs_link();
+		devm_device_remove_group(dev, &wcnss_attr_group);
 	}
 }
 
@@ -1293,45 +1422,50 @@ void wcnss_disable_pc_add_req(void)
 	mutex_unlock(&penv->pm_qos_mutex);
 }
 
-static void wcnss_smd_notify_event(void *data, unsigned int event)
+/**
+ * wcnss_open_channel() - open additional SMD channel to WCNSS
+ * @name:	SMD channel name
+ * @cb:		callback to handle incoming data on the channel
+ */
+struct rpmsg_endpoint *wcnss_open_channel(const char *name, rpmsg_rx_cb_t cb,
+					  void *priv)
 {
-	int len = 0;
+	struct rpmsg_channel_info chinfo;
 
-	if (penv != data) {
-		wcnss_log(ERR, "invalid env pointer in smd callback\n");
-		return;
-	}
-	switch (event) {
-	case SMD_EVENT_DATA:
-		len = smd_read_avail(penv->smd_ch);
-		if (len < 0) {
-			wcnss_log(ERR, "failed to read from smd %d\n", len);
-			return;
-		}
-		schedule_work(&penv->wcnssctrl_rx_work);
-		break;
+	strscpy(chinfo.name, name, sizeof(chinfo.name));
+	chinfo.src = RPMSG_ADDR_ANY;
+	chinfo.dst = RPMSG_ADDR_ANY;
 
-	case SMD_EVENT_OPEN:
-		wcnss_log(DBG, "opening WCNSS SMD channel :%s",
-			 WCNSS_CTRL_CHANNEL);
-		schedule_work(&penv->wcnssctrl_version_work);
-		schedule_work(&penv->wcnss_pm_config_work);
-		cancel_delayed_work(&penv->wcnss_pm_qos_del_req);
-		schedule_delayed_work(&penv->wcnss_pm_qos_del_req, 0);
-		if (penv->wlan_config.is_pronto_vadc && (penv->vadc_dev))
-			schedule_work(&penv->wcnss_vadc_work);
-		break;
+	return rpmsg_create_ept(penv->rpdev, cb, priv, chinfo);
+}
+EXPORT_SYMBOL(wcnss_open_channel);
 
-	case SMD_EVENT_CLOSE:
-		wcnss_log(DBG, "closing WCNSS SMD channel :%s",
-			 WCNSS_CTRL_CHANNEL);
-		penv->nv_downloaded = 0;
-		penv->is_cbc_done = 0;
-		break;
+void wcnss_close_channel(struct rpmsg_endpoint *channel)
+{
+	rpmsg_destroy_ept(channel);
+}
+EXPORT_SYMBOL(wcnss_close_channel);
 
-	default:
-		break;
-	}
+static int wcnss_ctrl_smd_callback(struct rpmsg_device *rpdev,
+				   void *data,
+				   int count,
+				   void *priv,
+				   u32 addr)
+{
+	struct rpmsg_event *event;
+
+	event = kzalloc(sizeof(*event) + count, GFP_ATOMIC);
+	if (!event)
+		return -ENOMEM;
+	memcpy(event->data, data, count);
+	event->len = count;
+
+	spin_lock(&penv->event_lock);
+	list_add_tail(&event->list, &penv->event_list);
+	spin_unlock(&penv->event_lock);
+
+	queue_work(penv->event_wq, &penv->wcnssctrl_rx_work);
+	return 0;
 }
 
 static int
@@ -1512,50 +1646,72 @@ wcnss_wlan_ctrl_remove(struct platform_device *pdev)
 static struct platform_driver wcnss_wlan_ctrl_driver = {
 	.driver = {
 		.name	= "WLAN_CTRL",
-		.owner	= THIS_MODULE,
 	},
 	.probe	= wcnss_wlan_ctrl_probe,
 	.remove	= wcnss_wlan_ctrl_remove,
 };
 
-static int
-wcnss_ctrl_remove(struct platform_device *pdev)
+static int wcnss_ctrl_probe(struct rpmsg_device *rpdev)
 {
-	if (penv && penv->smd_ch)
-		smd_close(penv->smd_ch);
-
-	return 0;
-}
-
-static int
-wcnss_ctrl_probe(struct platform_device *pdev)
-{
-	int ret = 0;
-
 	if (!penv || !penv->triggered)
 		return -ENODEV;
 
-	ret = smd_named_open_on_edge(WCNSS_CTRL_CHANNEL, SMD_APPS_WCNSS,
-				     &penv->smd_ch, penv,
-				     wcnss_smd_notify_event);
-	if (ret < 0) {
-		wcnss_log(ERR, "cannot open the smd command channel %s: %d\n",
-		       WCNSS_CTRL_CHANNEL, ret);
-		return -ENODEV;
-	}
-	smd_disable_read_intr(penv->smd_ch);
+	penv->rpdev = rpdev;
+	penv->channel = rpdev->ept;
+	wcnss_log(DBG, "WCNSS SMD channel opened:%s",
+		  WCNSS_CTRL_CHANNEL);
+	schedule_work(&penv->wcnssctrl_version_work);
+	schedule_work(&penv->wcnss_pm_config_work);
+	cancel_delayed_work(&penv->wcnss_pm_qos_del_req);
+	schedule_delayed_work(&penv->wcnss_pm_qos_del_req, 0);
+	if (penv->wlan_config.is_pronto_vadc && penv->adc_channel)
+		schedule_work(&penv->wcnss_vadc_work);
+
+	penv->state = WCNSS_SMD_OPEN;
 
 	return 0;
 }
 
-/* platform device for WCNSS_CTRL SMD channel */
-static struct platform_driver wcnss_ctrl_driver = {
-	.driver = {
-		.name	= "WCNSS_CTRL",
-		.owner	= THIS_MODULE,
+static void wcnss_ctrl_remove(struct rpmsg_device *rpdev)
+{
+	penv->smd_channel_ready = 0;
+	of_platform_depopulate(&rpdev->dev);
+}
+
+static int wcnss_rpmsg_resource_init(void)
+{
+	penv->event_wq = alloc_workqueue("wcnss_rpmsg_event",
+					 WQ_UNBOUND, 1);
+	if (!penv->event_wq) {
+		wcnss_log(ERR, "failed to allocate workqueue");
+		return -EFAULT;
+	}
+	INIT_LIST_HEAD(&penv->event_list);
+	spin_lock_init(&penv->event_lock);
+
+	penv->state = WCNSS_SMD_CLOSE;
+
+	return 0;
+}
+
+static void wcnss_rpmsg_resource_deinit(void)
+{
+	destroy_workqueue(penv->event_wq);
+}
+
+static const struct rpmsg_device_id wcnss_ctrl_of_match[] = {
+	{ "WCNSS_CTRL" },
+	{}
+};
+
+static struct rpmsg_driver wcnss_rpmsg_client = {
+	.probe = wcnss_ctrl_probe,
+	.remove = wcnss_ctrl_remove,
+	.callback = wcnss_ctrl_smd_callback,
+	.id_table = wcnss_ctrl_of_match,
+	.drv  = {
+		.name  = "WCNSS_CTRL",
 	},
-	.probe	= wcnss_ctrl_probe,
-	.remove	= wcnss_ctrl_remove,
 };
 
 struct device *wcnss_wlan_get_device(void)
@@ -1649,6 +1805,72 @@ int wcnss_wlan_get_dxe_rx_irq(struct device *dev)
 	return WCNSS_WLAN_IRQ_INVALID;
 }
 EXPORT_SYMBOL(wcnss_wlan_get_dxe_rx_irq);
+
+int wcnss_register_driver(struct wcnss_driver_ops *ops, void *priv)
+{
+	int ret = 0;
+
+	if (!penv || !penv->pdev) {
+		ret = -ENODEV;
+		goto out;
+	}
+
+	wcnss_log(ERR, "Registering driver, state: 0x%lx\n", penv->state);
+
+	if (penv->ops) {
+		wcnss_log(ERR, "Driver already registered\n");
+		ret = -EEXIST;
+		goto out;
+	}
+
+	penv->ops = ops;
+	penv->ops->priv_data = priv;
+
+	if (penv->state == WCNSS_SMD_OPEN)
+		ops->driver_state(ops->priv_data, WCNSS_SMD_OPEN);
+
+	if (penv->bt_state.bt_enabled)
+		ops->bt_profile_state(ops->priv_data, &penv->bt_state);
+
+out:
+	return ret;
+}
+EXPORT_SYMBOL(wcnss_register_driver);
+
+int wcnss_unregister_driver(struct wcnss_driver_ops *ops)
+{
+	int ret;
+
+	if (!penv || !penv->pdev) {
+		ret = -ENODEV;
+		goto out;
+	}
+
+	wcnss_log(ERR, "Unregistering driver, state: 0x%lx\n", penv->state);
+
+	if (!penv->ops) {
+		wcnss_log(ERR, "Driver not registered\n");
+		ret = -ENOENT;
+		goto out;
+	}
+
+	penv->ops = NULL;
+
+out:
+	return ret;
+}
+EXPORT_SYMBOL(wcnss_unregister_driver);
+
+void wcnss_update_bt_profile(void)
+{
+	if (!penv || !penv->pdev || !penv->ops)
+		return;
+
+	if (penv->bt_state.bt_enabled)
+		penv->ops->bt_profile_state(penv->ops->priv_data,
+					    &penv->bt_state);
+}
+EXPORT_SYMBOL(wcnss_update_bt_profile);
 
 void wcnss_wlan_register_pm_ops(struct device *dev,
 				const struct dev_pm_ops *pm_ops)
@@ -1854,14 +2076,14 @@ static int wcnss_wlan_resume_noirq(struct device *dev)
 void wcnss_prevent_suspend(void)
 {
 	if (penv)
-		__pm_stay_awake(&penv->wcnss_wake_lock);
+		__pm_stay_awake(penv->wcnss_wake_lock);
 }
 EXPORT_SYMBOL(wcnss_prevent_suspend);
 
 void wcnss_allow_suspend(void)
 {
 	if (penv)
-		__pm_relax(&penv->wcnss_wake_lock);
+		__pm_relax(penv->wcnss_wake_lock);
 }
 EXPORT_SYMBOL(wcnss_allow_suspend);
 
@@ -1922,54 +2144,50 @@ int wcnss_get_wlan_unsafe_channel(u16 *unsafe_ch_list, u16 buffer_size,
 }
 EXPORT_SYMBOL(wcnss_get_wlan_unsafe_channel);
 
-static int wcnss_smd_tx(void *data, int len)
+int wcnss_smd_tx(struct rpmsg_endpoint *channel, void *data, int len)
 {
 	int ret = 0;
 
-	ret = smd_write_avail(penv->smd_ch);
-	if (ret < len) {
-		wcnss_log(ERR, "no space available for smd frame\n");
-		return -ENOSPC;
-	}
-	ret = smd_write(penv->smd_ch, data, len);
-	if (ret < len) {
-		wcnss_log(ERR, "failed to write Command %d", len);
-		ret = -ENODEV;
-	}
-	return ret;
-}
-
-static int wcnss_get_battery_volt(int *result_uv)
-{
-	int rc = -1;
-	struct qpnp_vadc_result adc_result;
-
-	if (!penv->vadc_dev) {
-		wcnss_log(ERR, "not setting up vadc\n");
-		return rc;
-	}
-
-	rc = qpnp_vadc_read(penv->vadc_dev, VBAT_SNS, &adc_result);
-	if (rc) {
-		wcnss_log(ERR, "error reading adc channel = %d, rc = %d\n",
-		       VBAT_SNS, rc);
-		return rc;
-	}
-
-	wcnss_log(INFO, "Battery mvolts phy=%lld meas=0x%llx\n",
-		  adc_result.physical, adc_result.measurement);
-	*result_uv = (int)adc_result.physical;
+	ret = rpmsg_send(channel, data, len);
+	if (ret < 0)
+		return ret;
 
 	return 0;
 }
+EXPORT_SYMBOL(wcnss_smd_tx);
 
-static void wcnss_notify_vbat(enum qpnp_tm_state state, void *ctx)
+static int wcnss_get_battery_volt(u32 *result_uv)
+{
+	int ret = 0;
+
+	if (!penv->channel) {
+		wcnss_log(ERR, "Channel doesn't exists\n");
+		ret = -EINVAL;
+		goto out;
+	}
+
+	ret = iio_read_channel_processed(penv->adc_channel, result_uv);
+	if (ret < 0)
+		wcnss_log(ERR, "Error reading channel, ret = %d\n", ret);
+
+	wcnss_log(INFO, "Battery uvolts meas=0x%llx\n",
+		  *result_uv);
+
+out:
+	return ret;
+}
+
+static void wcnss_notify_vbat(enum adc_tm_state state, void *ctx)
 {
 	int rc = 0;
+	u32 vph_pwr = 0;
+	u32 vph_pwr_prev;
 
 	mutex_lock(&penv->vbat_monitor_mutex);
 	cancel_delayed_work_sync(&penv->vbatt_work);
 
+	vph_pwr_prev = penv->vph_pwr;
+	wcnss_get_battery_volt(&vph_pwr);
 	if (state == ADC_TM_LOW_STATE) {
 		wcnss_log(DBG, "low voltage notification triggered\n");
 		penv->vbat_monitor_params.state_request =
@@ -1994,8 +2212,9 @@ static void wcnss_notify_vbat(enum qpnp_tm_state state, void *ctx)
 		 penv->vbat_monitor_params.low_thr,
 		 penv->vbat_monitor_params.high_thr);
 
-	rc = qpnp_adc_tm_channel_measure(penv->adc_tm_dev,
-					 &penv->vbat_monitor_params);
+	penv->vph_pwr = vph_pwr;
+	rc = adc_tm5_channel_measure(penv->adc_tm_dev,
+				     &penv->vbat_monitor_params);
 
 	if (rc)
 		wcnss_log(ERR, "%s: tm setup failed: %d\n", __func__, rc);
@@ -2019,19 +2238,18 @@ static int wcnss_setup_vbat_monitoring(void)
 	penv->vbat_monitor_params.state_request = ADC_TM_HIGH_LOW_THR_ENABLE;
 
 	if (penv->is_vsys_adc_channel)
-		penv->vbat_monitor_params.channel = VSYS;
+		penv->vbat_monitor_params.channel = VADC_VSYS;
 	else
-		penv->vbat_monitor_params.channel = VBAT_SNS;
+		penv->vbat_monitor_params.channel = VADC_VBAT_SNS;
 
 	penv->vbat_monitor_params.btm_ctx = (void *)penv;
-	penv->vbat_monitor_params.timer_interval = ADC_MEAS1_INTERVAL_1S;
 	penv->vbat_monitor_params.threshold_notification = &wcnss_notify_vbat;
 	wcnss_log(DBG, "set low thr to %d and high to %d\n",
-		 penv->vbat_monitor_params.low_thr,
-		 penv->vbat_monitor_params.high_thr);
+		  penv->vbat_monitor_params.low_thr,
+		  penv->vbat_monitor_params.high_thr);
 
-	rc = qpnp_adc_tm_channel_measure(penv->adc_tm_dev,
-					 &penv->vbat_monitor_params);
+	rc = adc_tm5_channel_measure(penv->adc_tm_dev,
+				     &penv->vbat_monitor_params);
 	if (rc)
 		wcnss_log(ERR, "%s: tm setup failed: %d\n", __func__, rc);
 
@@ -2053,7 +2271,7 @@ static void wcnss_send_vbatt_indication(struct work_struct *work)
 	wcnss_log(DBG, "send curr_volt: %d to FW\n",
 		 vbatt_msg.vbatt.curr_volt);
 
-	ret = wcnss_smd_tx(&vbatt_msg, vbatt_msg.hdr.msg_len);
+	ret = wcnss_smd_tx(penv->channel, &vbatt_msg, vbatt_msg.hdr.msg_len);
 	if (ret < 0)
 		wcnss_log(ERR, "smd tx failed\n");
 }
@@ -2085,30 +2303,9 @@ static void wcnss_update_vbatt(struct work_struct *work)
 		return;
 	}
 	mutex_unlock(&penv->vbat_monitor_mutex);
-	ret = wcnss_smd_tx(&vbatt_msg, vbatt_msg.hdr.msg_len);
+	ret = wcnss_smd_tx(penv->channel, &vbatt_msg, vbatt_msg.hdr.msg_len);
 	if (ret < 0)
 		wcnss_log(ERR, "smd tx failed\n");
-}
-
-static unsigned char wcnss_fw_status(void)
-{
-	int len = 0;
-	int rc = 0;
-
-	unsigned char fw_status = 0xFF;
-
-	len = smd_read_avail(penv->smd_ch);
-	if (len < 1) {
-		wcnss_log(ERR, "%s: invalid firmware status", __func__);
-		return fw_status;
-	}
-
-	rc = smd_read(penv->smd_ch, &fw_status, 1);
-	if (rc < 0) {
-		wcnss_log(ERR, "%s: incomplete data read from smd\n", __func__);
-		return fw_status;
-	}
-	return fw_status;
 }
 
 static void wcnss_send_cal_rsp(unsigned char fw_status)
@@ -2126,7 +2323,7 @@ static void wcnss_send_cal_rsp(unsigned char fw_status)
 	rsphdr->msg_len = sizeof(struct smd_msg_hdr) + 1;
 	memcpy(msg + sizeof(struct smd_msg_hdr), &fw_status, 1);
 
-	rc = wcnss_smd_tx(msg, rsphdr->msg_len);
+	rc = wcnss_smd_tx(penv->channel, msg, rsphdr->msg_len);
 	if (rc < 0)
 		wcnss_log(ERR, "smd tx failed\n");
 
@@ -2134,10 +2331,9 @@ static void wcnss_send_cal_rsp(unsigned char fw_status)
 }
 
 /* Collect calibrated data from WCNSS */
-void extract_cal_data(int len)
+void extract_cal_data(void *buf, int len)
 {
-	int rc;
-	struct cal_data_params calhdr;
+	struct cal_data_params *calhdr;
 	unsigned char fw_status = WCNSS_RESP_FAIL;
 
 	if (len < sizeof(struct cal_data_params)) {
@@ -2146,29 +2342,22 @@ void extract_cal_data(int len)
 	}
 
 	mutex_lock(&penv->dev_lock);
-	rc = smd_read(penv->smd_ch, (unsigned char *)&calhdr,
-		      sizeof(struct cal_data_params));
-	if (rc < sizeof(struct cal_data_params)) {
-		wcnss_log(ERR, "incomplete cal header read from smd\n");
-		mutex_unlock(&penv->dev_lock);
-		return;
-	}
+	calhdr = buf + sizeof(struct smd_msg_hdr);
 
-	if (penv->fw_cal_exp_frag != calhdr.frag_number) {
+	if (penv->fw_cal_exp_frag != calhdr->frag_number) {
 		wcnss_log(ERR, "Invalid frgament");
 		goto unlock_exit;
 	}
 
-	if (calhdr.frag_size > WCNSS_MAX_FRAME_SIZE) {
+	if (calhdr->frag_size > WCNSS_MAX_FRAME_SIZE) {
 		wcnss_log(ERR, "Invalid fragment size");
 		goto unlock_exit;
 	}
 
 	if (penv->fw_cal_available) {
 		/* ignore cal upload from SSR */
-		smd_read(penv->smd_ch, NULL, calhdr.frag_size);
 		penv->fw_cal_exp_frag++;
-		if (calhdr.msg_flags & LAST_FRAGMENT) {
+		if (calhdr->msg_flags & LAST_FRAGMENT) {
 			penv->fw_cal_exp_frag = 0;
 			goto unlock_exit;
 		}
@@ -2176,41 +2365,39 @@ void extract_cal_data(int len)
 		return;
 	}
 
-	if (calhdr.frag_number == 0) {
-		if (calhdr.total_size > MAX_CALIBRATED_DATA_SIZE) {
+	if (calhdr->frag_number == 0) {
+		if (calhdr->total_size > MAX_CALIBRATED_DATA_SIZE) {
 			wcnss_log(ERR, "Invalid cal data size %d",
-			       calhdr.total_size);
+			       calhdr->total_size);
 			goto unlock_exit;
 		}
 		kfree(penv->fw_cal_data);
 		penv->fw_cal_rcvd = 0;
-		penv->fw_cal_data = kmalloc(calhdr.total_size,
-				GFP_KERNEL);
+		penv->fw_cal_data = kmalloc(calhdr->total_size,
+					    GFP_KERNEL);
 		if (!penv->fw_cal_data) {
-			smd_read(penv->smd_ch, NULL, calhdr.frag_size);
+			wcnss_log(ERR, "cal data alloc failed");
 			goto unlock_exit;
 		}
 	}
 
-	if (penv->fw_cal_rcvd + calhdr.frag_size >
+	if (penv->fw_cal_rcvd + calhdr->frag_size >
 			MAX_CALIBRATED_DATA_SIZE) {
 		wcnss_log(ERR, "calibrated data size is more than expected %d",
-		       penv->fw_cal_rcvd + calhdr.frag_size);
+		       penv->fw_cal_rcvd + calhdr->frag_size);
 		penv->fw_cal_exp_frag = 0;
 		penv->fw_cal_rcvd = 0;
-		smd_read(penv->smd_ch, NULL, calhdr.frag_size);
 		goto unlock_exit;
 	}
-
-	rc = smd_read(penv->smd_ch, penv->fw_cal_data + penv->fw_cal_rcvd,
-		      calhdr.frag_size);
-	if (rc < calhdr.frag_size)
-		goto unlock_exit;
+	/* To Do: cross check if fragmet is getting copied corectly */
+	memcpy(penv->fw_cal_data + penv->fw_cal_rcvd,
+	       (unsigned char *)(buf + sizeof(struct cal_data_msg)),
+	       calhdr->frag_size);
 
 	penv->fw_cal_exp_frag++;
-	penv->fw_cal_rcvd += calhdr.frag_size;
+	penv->fw_cal_rcvd += calhdr->frag_size;
 
-	if (calhdr.msg_flags & LAST_FRAGMENT) {
+	if (calhdr->msg_flags & LAST_FRAGMENT) {
 		penv->fw_cal_exp_frag = 0;
 		penv->fw_cal_available = true;
 		wcnss_log(INFO, "cal data collection completed\n");
@@ -2229,40 +2416,21 @@ unlock_exit:
 	wcnss_send_cal_rsp(fw_status);
 }
 
-static void wcnss_process_smd_msg(int len)
+static void wcnss_process_smd_msg(void *buf, int len)
 {
 	int rc = 0;
-	unsigned char buf[sizeof(struct wcnss_version)];
-	unsigned char build[WCNSS_MAX_BUILD_VER_LEN + 1];
+	unsigned char *build;
 	struct smd_msg_hdr *phdr;
 	struct smd_msg_hdr smd_msg;
 	struct wcnss_version *pversion;
+	const struct wcnss_download_nv_resp *nvresp;
+	const struct wcnss_download_cal_data_resp *caldata_resp;
 	int hw_type;
-	unsigned char fw_status = 0;
-
-	rc = smd_read(penv->smd_ch, buf, sizeof(struct smd_msg_hdr));
-	if (rc < sizeof(struct smd_msg_hdr)) {
-		wcnss_log(ERR, "incomplete header read from smd\n");
-		return;
-	}
-	len -= sizeof(struct smd_msg_hdr);
 
 	phdr = (struct smd_msg_hdr *)buf;
 
 	switch (phdr->msg_type) {
 	case WCNSS_VERSION_RSP:
-		if (len != sizeof(struct wcnss_version)
-				- sizeof(struct smd_msg_hdr)) {
-			wcnss_log(ERR, "invalid version data from wcnss %d\n",
-			       len);
-			return;
-		}
-		rc = smd_read(penv->smd_ch, buf + sizeof(struct smd_msg_hdr),
-			      len);
-		if (rc < len) {
-			wcnss_log(ERR, "incomplete data read from smd\n");
-			return;
-		}
 		pversion = (struct wcnss_version *)buf;
 		penv->fw_major = pversion->major;
 		penv->fw_minor = pversion->minor;
@@ -2285,7 +2453,8 @@ static void wcnss_process_smd_msg(int len)
 		case WCNSS_PRONTO_HW:
 			smd_msg.msg_type = WCNSS_BUILD_VER_REQ;
 			smd_msg.msg_len = sizeof(smd_msg);
-			rc = wcnss_smd_tx(&smd_msg, smd_msg.msg_len);
+			rc = wcnss_smd_tx(penv->channel, &smd_msg,
+					  smd_msg.msg_len);
 			if (rc < 0)
 				wcnss_log(ERR, "smd tx failed: %s\n", __func__);
 
@@ -2306,35 +2475,50 @@ static void wcnss_process_smd_msg(int len)
 		break;
 
 	case WCNSS_BUILD_VER_RSP:
-		if (len > WCNSS_MAX_BUILD_VER_LEN) {
+		build = kmalloc(WCNSS_MAX_BUILD_VER_LEN + 1, GFP_ATOMIC);
+		if (!build) {
 			wcnss_log(ERR,
-			"invalid build version data from wcnss %d\n", len);
+				  "%s: mem alloc failed for build ver resp\n",
+				  __func__);
 			return;
 		}
-		rc = smd_read(penv->smd_ch, build, len);
-		if (rc < len) {
-			wcnss_log(ERR, "incomplete data read from smd\n");
+
+		if (len > sizeof(struct smd_msg_hdr) +
+		    WCNSS_MAX_BUILD_VER_LEN) {
+			wcnss_log(ERR,
+				  "invalid build version:%d\n", len);
+			kfree(build);
 			return;
 		}
-		build[len] = 0;
+		memcpy(build, buf + sizeof(struct smd_msg_hdr),
+		       len - sizeof(struct smd_msg_hdr));
+		build[len - sizeof(struct smd_msg_hdr)] = 0;
 		wcnss_log(INFO, "build version %s\n", build);
+		kfree(build);
 		break;
 
 	case WCNSS_NVBIN_DNLD_RSP:
 		penv->nv_downloaded = true;
-		fw_status = wcnss_fw_status();
+		nvresp = buf;
 		wcnss_log(DBG, "received WCNSS_NVBIN_DNLD_RSP from ccpu %u\n",
-			 fw_status);
-		if (fw_status != WAIT_FOR_CBC_IND)
+			 nvresp->status);
+		if (nvresp->status != WAIT_FOR_CBC_IND)
 			penv->is_cbc_done = 1;
+
+		penv->smd_channel_ready = 1;
+
+		if (penv->ops)
+			penv->ops->driver_state(penv->ops->priv_data,
+						WCNSS_SMD_OPEN);
+
 		wcnss_setup_vbat_monitoring();
 		break;
 
 	case WCNSS_CALDATA_DNLD_RSP:
 		penv->nv_downloaded = true;
-		fw_status = wcnss_fw_status();
+		caldata_resp = buf;
 		wcnss_log(DBG, "received WCNSS_CALDATA_DNLD_RSP from ccpu %u\n",
-			 fw_status);
+			  caldata_resp->status);
 		break;
 	case WCNSS_CBC_COMPLETE_IND:
 		penv->is_cbc_done = 1;
@@ -2342,7 +2526,7 @@ static void wcnss_process_smd_msg(int len)
 		break;
 
 	case WCNSS_CALDATA_UPLD_REQ:
-		extract_cal_data(len);
+		extract_cal_data(buf, len);
 		break;
 
 	default:
@@ -2350,31 +2534,22 @@ static void wcnss_process_smd_msg(int len)
 	}
 }
 
-static void wcnssctrl_rx_handler(struct work_struct *worker)
+static void wcnssctrl_rx_handler(struct work_struct *work)
 {
-	int len;
+	struct rpmsg_event *event;
+	unsigned long flags;
 
-	while (1) {
-		len = smd_read_avail(penv->smd_ch);
-		if (len == 0) {
-			pr_debug("wcnss: No more data to be read\n");
-			return;
-		}
-
-		if (len > WCNSS_MAX_FRAME_SIZE) {
-			pr_err("wcnss: frame larger than the allowed size\n");
-			smd_read(penv->smd_ch, NULL, len);
-			return;
-		}
-
-		if (len < sizeof(struct smd_msg_hdr)) {
-			pr_err("wcnss: incomplete header available len = %d\n",
-			       len);
-			return;
+	spin_lock_irqsave(&penv->event_lock, flags);
+	while (!list_empty(&penv->event_list)) {
+		event = list_first_entry(&penv->event_list,
+					 struct rpmsg_event, list);
+		list_del(&event->list);
+		spin_unlock_irqrestore(&penv->event_lock, flags);
+		wcnss_process_smd_msg(event->data, event->len);
+		kfree(event);
+		spin_lock_irqsave(&penv->event_lock, flags);
 	}
-
-		wcnss_process_smd_msg(len);
-	}
+	spin_unlock_irqrestore(&penv->event_lock, flags);
 }
 
 static void wcnss_send_version_req(struct work_struct *worker)
@@ -2384,7 +2559,7 @@ static void wcnss_send_version_req(struct work_struct *worker)
 
 	smd_msg.msg_type = WCNSS_VERSION_REQ;
 	smd_msg.msg_len = sizeof(smd_msg);
-	ret = wcnss_smd_tx(&smd_msg, smd_msg.msg_len);
+	ret = wcnss_smd_tx(penv->channel, &smd_msg, smd_msg.msg_len);
 	if (ret < 0)
 		wcnss_log(ERR, "smd tx failed\n");
 }
@@ -2424,7 +2599,7 @@ static void wcnss_send_pm_config(struct work_struct *worker)
 	hdr->msg_type = WCNSS_PM_CONFIG_REQ;
 	hdr->msg_len = sizeof(struct smd_msg_hdr) + (prop_len * sizeof(int));
 
-	rc = wcnss_smd_tx(msg, hdr->msg_len);
+	rc = wcnss_smd_tx(penv->channel, msg, hdr->msg_len);
 	if (rc < 0)
 		wcnss_log(ERR, "smd tx failed\n");
 
@@ -2437,6 +2612,37 @@ static void wcnss_pm_qos_enable_pc(struct work_struct *worker)
 }
 
 static DECLARE_RWSEM(wcnss_pm_sem);
+
+int wcnss_get_nv_name(char *nv_name)
+{
+	char variant[8] = {0};
+	int ret;
+
+	if (penv->multi_sku) {
+		ret = wcnss_get_iris_name(variant);
+		if (ret) {
+			wcnss_log(ERR, "Invalid IRIS name using default one\n");
+			scnprintf(nv_name, NVBIN_FILE_SIZE, "%s.bin",
+				  NVBIN_FILE);
+			return 0;
+		}
+
+		scnprintf(nv_name, NVBIN_FILE_SIZE, "%s_%s.bin",
+			  NVBIN_FILE, variant);
+	} else {
+		scnprintf(nv_name, NVBIN_FILE_SIZE, "%s.bin",
+			  NVBIN_FILE);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(wcnss_get_nv_name);
+
+int wcnss_is_sw_pta_enabled(void)
+{
+	return penv->sw_pta;
+}
+EXPORT_SYMBOL(wcnss_is_sw_pta_enabled);
 
 static void wcnss_nvbin_dnld(void)
 {
@@ -2454,12 +2660,14 @@ static void wcnss_nvbin_dnld(void)
 
 	down_read(&wcnss_pm_sem);
 
-	ret = request_firmware(&nv, NVBIN_FILE, dev);
+	wcnss_get_nv_name(penv->nv_name);
+
+	ret = request_firmware(&nv, penv->nv_name, dev);
 
 	if (ret || !nv || !nv->data || !nv->size) {
 		wcnss_log(ERR,
 			  "%s: request_firmware failed for %s (ret = %d)\n",
-		       __func__, NVBIN_FILE, ret);
+		       __func__, penv->nv_name, ret);
 		goto out;
 	}
 
@@ -2515,7 +2723,8 @@ static void wcnss_nvbin_dnld(void)
 		       (nv_blob_addr + count * NV_FRAGMENT_SIZE),
 		       cur_frag_size);
 
-		ret = wcnss_smd_tx(outbuffer, dnld_req_msg->hdr.msg_len);
+		ret = wcnss_smd_tx(penv->channel, outbuffer,
+				   dnld_req_msg->hdr.msg_len);
 
 		retry_count = 0;
 		while ((ret == -ENOSPC) && (retry_count <= 3)) {
@@ -2529,7 +2738,7 @@ static void wcnss_nvbin_dnld(void)
 			/* wait and try again */
 			msleep(20);
 			retry_count++;
-			ret = wcnss_smd_tx(outbuffer,
+			ret = wcnss_smd_tx(penv->channel, outbuffer,
 					   dnld_req_msg->hdr.msg_len);
 		}
 
@@ -2608,7 +2817,9 @@ static void wcnss_caldata_dnld(const void *cal_data,
 		       (cal_data + count * NV_FRAGMENT_SIZE),
 		       cur_frag_size);
 
-		ret = wcnss_smd_tx(outbuffer, cal_msg->hdr.msg_len);
+		ret = wcnss_smd_tx(penv->channel, outbuffer,
+				   cal_msg->hdr.msg_len);
+
 
 		retry_count = 0;
 		while ((ret == -ENOSPC) && (retry_count <= 3)) {
@@ -2622,7 +2833,7 @@ static void wcnss_caldata_dnld(const void *cal_data,
 			/* wait and try again */
 			msleep(20);
 			retry_count++;
-			ret = wcnss_smd_tx(outbuffer,
+			ret = wcnss_smd_tx(penv->channel, outbuffer,
 					   cal_msg->hdr.msg_len);
 		}
 
@@ -2673,10 +2884,16 @@ static int wcnss_pm_notify(struct notifier_block *b,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 		down_write(&wcnss_pm_sem);
+		if (penv->wake_state && penv->ops)
+			qcom_smem_state_update_bits(penv->wake_state,
+						    AWAKE_BIT, 0);
 		break;
 
 	case PM_POST_SUSPEND:
 		up_write(&wcnss_pm_sem);
+		if (penv->wake_state && penv->ops)
+			qcom_smem_state_update_bits(penv->wake_state, AWAKE_BIT,
+						    AWAKE_BIT);
 		break;
 	}
 
@@ -2850,7 +3067,7 @@ wcnss_trigger_config(struct platform_device *pdev)
 	INIT_WORK(&penv->wcnssctrl_nvbin_dnld_work, wcnss_nvbin_dnld_main);
 	INIT_DELAYED_WORK(&penv->wcnss_pm_qos_del_req, wcnss_pm_qos_enable_pc);
 
-	wakeup_source_init(&penv->wcnss_wake_lock, "wcnss");
+	penv->wcnss_wake_lock = wakeup_source_register(&pdev->dev, "wcnss");
 	/* Add pm_qos request to disable power collapse for DDR */
 	wcnss_disable_pc_add_req();
 
@@ -3115,7 +3332,7 @@ wcnss_trigger_config(struct platform_device *pdev)
 		}
 	}
 
-	penv->adc_tm_dev = qpnp_get_adc_tm(&penv->pdev->dev, "wcnss");
+	penv->adc_tm_dev = get_adc_tm(&penv->pdev->dev, "wcnss");
 	if (IS_ERR(penv->adc_tm_dev)) {
 		wcnss_log(ERR, "%s: adc get failed\n", __func__);
 		penv->adc_tm_dev = NULL;
@@ -3134,17 +3351,16 @@ wcnss_trigger_config(struct platform_device *pdev)
 					 &penv->snoc_wcnss_clock_freq)) {
 			wcnss_log(DBG,
 			"%s: snoc clock frequency is not defined\n", __func__);
-			devm_clk_put(&penv->pdev->dev, penv->snoc_wcnss);
 			penv->snoc_wcnss = NULL;
 		}
 	}
 
 	if (penv->wlan_config.is_pronto_vadc) {
-		penv->vadc_dev = qpnp_get_vadc(&penv->pdev->dev, "wcnss");
+		penv->adc_channel = iio_channel_get(&penv->pdev->dev, "wcnss");
 
-		if (IS_ERR(penv->vadc_dev)) {
+		if (IS_ERR(penv->adc_channel)) {
 			wcnss_log(DBG, "%s: vadc get failed\n", __func__);
-			penv->vadc_dev = NULL;
+			penv->adc_channel = NULL;
 		} else {
 			rc = wcnss_get_battery_volt(&penv->wlan_config.vbatt);
 			INIT_WORK(&penv->wcnss_vadc_work,
@@ -3155,6 +3371,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 				"battery voltage get failed:err=%d\n", rc);
 		}
 	}
+
+	device_property_read_u32(&pdev->dev, "qcom,multi_sku",
+				 &penv->multi_sku);
 
 	do {
 		/* trigger initialization of the WCNSS */
@@ -3184,7 +3403,7 @@ fail_ioremap2:
 	if (penv->fiq_reg)
 		iounmap(penv->fiq_reg);
 fail_ioremap:
-	wakeup_source_trash(&penv->wcnss_wake_lock);
+	wakeup_source_unregister(penv->wcnss_wake_lock);
 fail_res:
 	if (!has_pronto_hw)
 		wcnss_gpios_config(penv->gpios_5wire, false);
@@ -3422,6 +3641,7 @@ static int wcnss_notif_cb(struct notifier_block *this, unsigned long code,
 	struct wcnss_wlan_config *pwlanconfig = wcnss_get_wlan_config();
 	struct notif_data *data = (struct notif_data *)ss_handle;
 	int ret, xo_mode;
+	void *priv;
 
 	if (!(code >= SUBSYS_NOTIF_MIN_INDEX) &&
 	    (code <= SUBSYS_NOTIF_MAX_INDEX)) {
@@ -3457,6 +3677,12 @@ static int wcnss_notif_cb(struct notifier_block *this, unsigned long code,
 		schedule_delayed_work(&penv->wcnss_pm_qos_del_req,
 				      msecs_to_jiffies(WCNSS_PM_QOS_TIMEOUT));
 		penv->is_shutdown = 1;
+
+		if (penv->ops) {
+			priv = penv->ops->priv_data;
+			penv->ops->driver_state(priv, WCNSS_SMD_CLOSE);
+		}
+
 		wcnss_log_debug_regs_on_bite();
 	} else if (code == SUBSYS_POWERUP_FAILURE) {
 		if (pdev && pwlanconfig)
@@ -3584,6 +3810,9 @@ wcnss_wlan_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	device_property_read_u32(&pdev->dev, "qcom,sw_pta",
+				 &penv->sw_pta);
+
 	/* register sysfs entries */
 	ret = wcnss_create_sysfs(&pdev->dev);
 	if (ret) {
@@ -3619,6 +3848,15 @@ wcnss_wlan_probe(struct platform_device *pdev)
 	 */
 	wcnss_log(INFO, DEVICE " probed in built-in mode\n");
 
+	penv->wake_state = qcom_smem_state_get(&pdev->dev,
+					      "wake-state",
+					      &penv->wake_state_bit);
+	if (IS_ERR(penv->wake_state)) {
+		penv->wake_state = NULL;
+		wcnss_log(WARN, "%s: qcom_smem_wake_state_get failed",
+			  __func__);
+	}
+
 	return wcnss_cdev_register(pdev);
 }
 
@@ -3628,6 +3866,10 @@ wcnss_wlan_remove(struct platform_device *pdev)
 	if (penv->wcnss_notif_hdle)
 		subsys_notif_unregister_notifier(penv->wcnss_notif_hdle, &wnb);
 	wcnss_cdev_unregister(pdev);
+
+	if (penv->wake_state)
+		qcom_smem_state_put(penv->wake_state);
+
 	wcnss_remove_sysfs(&pdev->dev);
 	penv = NULL;
 	return 0;
@@ -3650,7 +3892,6 @@ static const struct of_device_id msm_wcnss_pronto_match[] = {
 static struct platform_driver wcnss_wlan_driver = {
 	.driver = {
 		.name	= DEVICE,
-		.owner	= THIS_MODULE,
 		.pm	= &wcnss_wlan_pm_ops,
 #ifdef CONFIG_WCNSS_CORE_PRONTO
 		.of_match_table = msm_wcnss_pronto_match,
@@ -3662,6 +3903,7 @@ static struct platform_driver wcnss_wlan_driver = {
 
 static int __init wcnss_wlan_init(void)
 {
+	int ret;
 
 	wcnss_ipc_log = ipc_log_context_create(IPC_NUM_LOG_PAGES, "wcnss", 0);
 	if (!wcnss_ipc_log)
@@ -3669,10 +3911,30 @@ static int __init wcnss_wlan_init(void)
 
 	platform_driver_register(&wcnss_wlan_driver);
 	platform_driver_register(&wcnss_wlan_ctrl_driver);
-	platform_driver_register(&wcnss_ctrl_driver);
+	ret = wcnss_rpmsg_resource_init();
+	if (ret) {
+		pr_err("%s : register_rpmsg_driver failed with err %d\n",
+		       __func__, ret);
+		goto resource_deinit;
+	}
+	ret = register_rpmsg_driver(&wcnss_rpmsg_client);
+	if (ret) {
+		pr_err("%s : register_rpmsg_driver failed with err %d\n",
+		       __func__, ret);
+		goto register_bail;
+	}
 	register_pm_notifier(&wcnss_pm_notifier);
 
 	return 0;
+
+register_bail:
+	wcnss_rpmsg_resource_deinit();
+resource_deinit:
+	platform_driver_unregister(&wcnss_wlan_ctrl_driver);
+	platform_driver_unregister(&wcnss_wlan_driver);
+	ipc_log_context_destroy(wcnss_ipc_log);
+	wcnss_ipc_log = NULL;
+	return ret;
 }
 
 static void __exit wcnss_wlan_exit(void)
@@ -3684,7 +3946,8 @@ static void __exit wcnss_wlan_exit(void)
 	}
 
 	unregister_pm_notifier(&wcnss_pm_notifier);
-	platform_driver_unregister(&wcnss_ctrl_driver);
+	unregister_rpmsg_driver(&wcnss_rpmsg_client);
+	wcnss_rpmsg_resource_deinit();
 	platform_driver_unregister(&wcnss_wlan_ctrl_driver);
 	platform_driver_unregister(&wcnss_wlan_driver);
 	ipc_log_context_destroy(wcnss_ipc_log);

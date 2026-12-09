@@ -1,15 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+ * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
  */
 #ifndef ADSPRPC_SHARED_H
 #define ADSPRPC_SHARED_H
@@ -52,8 +43,18 @@
 /* Fastrpc attribute for keeping the map persistent */
 #define FASTRPC_ATTR_KEEP_MAP	0x8
 
-/* Fastrpc attribute for no map */
-#define FASTRPC_ATTR_NOMAP   (16)
+/* Fastrpc attribute for no mapping of fd  */
+#define FASTRPC_ATTR_NOMAP (16)
+
+/*
+ * Fastrpc attribute to skip flush by fastrpc
+ */
+#define FASTRPC_ATTR_FORCE_NOFLUSH  (32)
+
+/*
+ * Fastrpc attribute to skip invalidate by fastrpc
+ */
+#define FASTRPC_ATTR_FORCE_NOINVALIDATE (64)
 
 /* Driver should operate in parallel with the co-processor */
 #define FASTRPC_MODE_PARALLEL    0
@@ -126,9 +127,6 @@ do {\
 	} \
 } while (0)
 #endif
-
-/* Fall back to older APIS in case API is not supported */
-#define AEE_EUNSUPPORTED    20
 
 #define remote_arg64_t    union remote_arg64
 
@@ -218,7 +216,7 @@ struct fastrpc_ioctl_munmap_64 {
 };
 
 struct fastrpc_ioctl_mmap {
-	int fd;				/* ion fd */
+	int fd;					/* ion fd */
 	uint32_t flags;			/* flags for dsp to map with */
 	uintptr_t vaddrin;		/* optional virtual address */
 	size_t size;			/* size */
@@ -226,7 +224,7 @@ struct fastrpc_ioctl_mmap {
 };
 
 struct fastrpc_ioctl_mmap_64 {
-	int fd;					/* ion fd */
+	int fd;				/* ion fd */
 	uint32_t flags;			/* flags for dsp to map with */
 	uint64_t vaddrin;		/* optional virtual address */
 	size_t size;			/* size */
@@ -246,28 +244,40 @@ struct fastrpc_ioctl_perf {			/* kernel performance data */
 	uintptr_t keys;
 };
 
-#define FASTRPC_CONTROL_LATENCY (1)
+enum fastrpc_control_type {
+	FASTRPC_CONTROL_LATENCY		=	1,
+	FASTRPC_CONTROL_SMMU		=	2,
+	FASTRPC_CONTROL_KALLOC		=	3,
+	FASTRPC_CONTROL_WAKELOCK	=	4,
+	FASTRPC_CONTROL_PM		=	5,
+/* Clean process on DSP */
+	FASTRPC_CONTROL_DSPPROCESS_CLEAN	=	6,
+};
+
 struct fastrpc_ctrl_latency {
-	uint32_t enable;		/* latency control enable */
-	uint32_t level;			/* level of control */
+	uint32_t enable;	/* latency control enable */
+	uint32_t latency;	/* latency request in us */
 };
 
-#define FASTRPC_CONTROL_SMMU (2)
-struct fastrpc_ctrl_smmu {
-	uint32_t sharedcb;
-};
-
-#define FASTRPC_CONTROL_KALLOC (3)
 struct fastrpc_ctrl_kalloc {
-	uint32_t kalloc_support; /* Remote memory allocation from kernel */
+	uint32_t kalloc_support;  /* Remote memory allocation from kernel */
+};
+
+struct fastrpc_ctrl_wakelock {
+	uint32_t enable;	/* wakelock control enable */
+};
+
+struct fastrpc_ctrl_pm {
+	uint32_t timeout;	/* timeout(in ms) for PM to keep system awake*/
 };
 
 struct fastrpc_ioctl_control {
 	uint32_t req;
 	union {
 		struct fastrpc_ctrl_latency lp;
-		struct fastrpc_ctrl_smmu smmu;
 		struct fastrpc_ctrl_kalloc kalloc;
+		struct fastrpc_ctrl_wakelock wp;
+		struct fastrpc_ctrl_pm pm;
 	};
 };
 
@@ -309,6 +319,30 @@ struct smq_invoke_rsp {
 	int retval;	             /* invoke return value */
 };
 
+enum fastrpc_process_create_state {
+	/* Process is not created */
+	PROCESS_CREATE_DEFAULT			= 0,
+	/* Process creation is in progress */
+	PROCESS_CREATE_IS_INPROGRESS	= 1,
+	/* Process creation is successful */
+	PROCESS_CREATE_SUCCESS			= 2,
+};
+
+enum fastrpc_response_flags {
+	NORMAL_RESPONSE = 0,
+	EARLY_RESPONSE = 1,
+	USER_EARLY_SIGNAL = 2,
+	COMPLETE_SIGNAL = 3
+};
+
+struct smq_invoke_rspv2 {
+	uint64_t ctx;		/* invoke caller context */
+	int retval;		/* invoke return value */
+	uint32_t flags;		/* early response flags */
+	uint32_t earlyWakeTime;	/* user predicted early wakeup time in us */
+	uint32_t version;	/* Version number for validation */
+};
+
 static inline struct smq_invoke_buf *smq_invoke_buf_start(remote_arg64_t *pra,
 							uint32_t sc)
 {
@@ -338,6 +372,7 @@ enum fastrpc_proc_attr {
 	FASTRPC_MODE_ADAPTIVE_QOS		= 1 << 4,
 	/* Macro for System Process */
 	FASTRPC_MODE_SYSTEM_PROCESS		= 1 << 5,
+
 };
 
 #endif

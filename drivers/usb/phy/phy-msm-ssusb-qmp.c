@@ -1,15 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2013-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+ * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -26,10 +17,10 @@
 #include <linux/extcon.h>
 #include <linux/reset.h>
 
-enum ldo_levels {
-	VOLTAGE_LEVEL_NONE = 0,
-	VOLTAGE_LEVEL_MIN,
-	VOLTAGE_LEVEL_MAX,
+enum core_ldo_levels {
+	CORE_LEVEL_NONE = 0,
+	CORE_LEVEL_MIN,
+	CORE_LEVEL_MAX,
 };
 
 #define INIT_MAX_TIME_USEC			1000
@@ -37,9 +28,7 @@ enum ldo_levels {
 /* default CORE votlage and load values */
 #define USB_SSPHY_1P2_VOL_MIN		1200000 /* uV */
 #define USB_SSPHY_1P2_VOL_MAX		1200000 /* uV */
-#define USB_SSPHY_HPM_LOAD		23000	/* uA */
-
-#define USB_SSPHY_LOAD_DEFAULT		-1
+#define USB_SSPHY_HPM_LOAD		30000	/* uA */
 
 /* USB3PHY_PCIE_USB3_PCS_PCS_STATUS bit */
 #define PHYSTATUS				BIT(6)
@@ -81,6 +70,7 @@ enum ldo_levels {
 /* USB3_DP_COM_PHY_MODE_CTRL bits */
 #define USB3_MODE		BIT(0) /* enables USB3 mode */
 #define DP_MODE			BIT(1) /* enables DP mode */
+#define USB3_DP_COMBO_MODE	(USB3_MODE | DP_MODE) /*enables combo mode */
 
 enum qmp_phy_rev_reg {
 	USB3_PHY_PCS_STATUS,
@@ -89,6 +79,9 @@ enum qmp_phy_rev_reg {
 	USB3_PHY_POWER_DOWN_CONTROL,
 	USB3_PHY_SW_RESET,
 	USB3_PHY_START,
+
+	/* TypeC port select configuration (optional) */
+	USB3_PHY_PCS_MISC_TYPEC_CTRL,
 
 	/* USB DP Combo PHY related */
 	USB3_DP_DP_PHY_PD_CTL,
@@ -99,8 +92,9 @@ enum qmp_phy_rev_reg {
 	USB3_DP_COM_TYPEC_CTRL,
 	USB3_DP_COM_SWI_CTRL,
 	USB3_PCS_MISC_CLAMP_ENABLE,
-	/* TypeC port select configuration (optional) */
-	USB3_PHY_PCS_MISC_TYPEC_CTRL,
+	USB3_DP_PCS_PCS_STATUS2,
+	USB3_DP_PCS_INSIG_SW_CTRL3,
+	USB3_DP_PCS_INSIG_MX_CTRL3,
 	USB3_PHY_REG_MAX,
 };
 
@@ -120,17 +114,18 @@ struct msm_ssphy_qmp {
 
 	struct regulator	*vdd;
 	int			vdd_levels[3]; /* none, low, high */
+	int			vdd_max_uA;
 	struct regulator	*core_ldo;
 	int			core_voltage_levels[3];
-	struct regulator	*fpc_redrive_ldo;
-	int			redrive_voltage_levels[3];
-	int			redrive_load;
+	int			core_max_uA;
 	struct clk		*ref_clk_src;
 	struct clk		*ref_clk;
 	struct clk		*aux_clk;
 	struct clk		*com_aux_clk;
 	struct clk		*cfg_ahb_clk;
 	struct clk		*pipe_clk;
+	struct clk		*pipe_clk_mux;
+	struct clk		*pipe_clk_ext_src;
 	struct reset_control	*phy_reset;
 	struct reset_control	*phy_phy_reset;
 	struct reset_control	*global_phy_reset;
@@ -140,12 +135,10 @@ struct msm_ssphy_qmp {
 	bool			clk_enabled;
 	bool			cable_connected;
 	bool			in_suspend;
-	bool			emulation;
-	unsigned int		*phy_reg; /* revision based offset */
-	unsigned int		*qmp_phy_init_seq;
-	int			init_seq_len;
-	unsigned int		*qmp_phy_reg_offset;
+	u32			*phy_reg; /* revision based offset */
 	int			reg_offset_cnt;
+	u32			*qmp_phy_init_seq;
+	int			init_seq_len;
 };
 
 static const struct of_device_id msm_usb_id_table[] = {
@@ -178,11 +171,11 @@ static inline char *get_cable_status_str(struct msm_ssphy_qmp *phy)
 
 static void msm_ssusb_qmp_clr_lfps_rxterm_int(struct msm_ssphy_qmp *phy)
 {
-	writeb_relaxed(1, phy->base +
+	writel_relaxed(1, phy->base +
 			phy->phy_reg[USB3_PHY_LFPS_RXTERM_IRQ_CLEAR]);
 	/* flush the previous write before next write */
 	wmb();
-	writeb_relaxed(0, phy->base +
+	writel_relaxed(0, phy->base +
 			phy->phy_reg[USB3_PHY_LFPS_RXTERM_IRQ_CLEAR]);
 }
 
@@ -195,7 +188,8 @@ static void msm_ssusb_qmp_clamp_enable(struct msm_ssphy_qmp *phy, bool val)
 		break;
 	case USB_PHY_TYPE_USB3_OR_DP:
 	case USB_PHY_TYPE_USB3:
-		writel_relaxed(!!val, phy->vls_clamp_reg);
+		if (phy->vls_clamp_reg)
+			writel_relaxed(!!val, phy->vls_clamp_reg);
 		if (phy->pcs_clamp_enable_reg)
 			writel_relaxed(!val, phy->pcs_clamp_enable_reg);
 		break;
@@ -207,7 +201,7 @@ static void msm_ssusb_qmp_clamp_enable(struct msm_ssphy_qmp *phy, bool val)
 static void msm_ssusb_qmp_enable_autonomous(struct msm_ssphy_qmp *phy,
 		int enable)
 {
-	u8 val;
+	u32 val;
 	unsigned int autonomous_mode_offset =
 			phy->phy_reg[USB3_PHY_AUTONOMOUS_MODE_CTRL];
 
@@ -216,7 +210,7 @@ static void msm_ssusb_qmp_enable_autonomous(struct msm_ssphy_qmp *phy,
 
 	if (enable) {
 		msm_ssusb_qmp_clr_lfps_rxterm_int(phy);
-		val = readb_relaxed(phy->base + autonomous_mode_offset);
+		val = readl_relaxed(phy->base + autonomous_mode_offset);
 		val |= ARCVR_DTCT_EN;
 		if (phy->phy.flags & DEVICE_IN_SS_MODE) {
 			val |= ALFPS_DTCT_EN;
@@ -225,40 +219,13 @@ static void msm_ssusb_qmp_enable_autonomous(struct msm_ssphy_qmp *phy,
 			val &= ~ALFPS_DTCT_EN;
 			val |= ARCVR_DTCT_EVENT_SEL;
 		}
-		writeb_relaxed(val, phy->base + autonomous_mode_offset);
+		writel_relaxed(val, phy->base + autonomous_mode_offset);
 		msm_ssusb_qmp_clamp_enable(phy, true);
 	} else {
 		msm_ssusb_qmp_clamp_enable(phy, false);
-		writeb_relaxed(0, phy->base + autonomous_mode_offset);
+		writel_relaxed(0, phy->base + autonomous_mode_offset);
 		msm_ssusb_qmp_clr_lfps_rxterm_int(phy);
 	}
-}
-
-static int msm_ldo_enable(struct msm_ssphy_qmp *phy,
-		struct regulator *ldo, int *voltage_levels, int load)
-{
-	int ret = 0;
-
-	dev_dbg(phy->phy.dev,
-		"ldo: min_vol:%duV max_vol:%duV\n",
-		voltage_levels[VOLTAGE_LEVEL_MIN],
-		voltage_levels[VOLTAGE_LEVEL_MAX]);
-
-	if (load > 0) {
-		ret = regulator_set_load(ldo, load);
-		if (ret < 0)
-			return ret;
-	}
-
-	ret = regulator_set_voltage(ldo,
-			voltage_levels[VOLTAGE_LEVEL_MIN],
-			voltage_levels[VOLTAGE_LEVEL_MAX]);
-	if (ret)
-		return ret;
-
-	ret = regulator_enable(ldo);
-
-	return ret;
 }
 
 static int msm_ssusb_qmp_ldo_enable(struct msm_ssphy_qmp *phy, int on)
@@ -280,65 +247,84 @@ static int msm_ssusb_qmp_ldo_enable(struct msm_ssphy_qmp *phy, int on)
 	if (!on)
 		goto disable_regulators;
 
-	if (phy->fpc_redrive_ldo) {
-		rc = msm_ldo_enable(phy, phy->fpc_redrive_ldo,
-				phy->redrive_voltage_levels,
-				phy->redrive_load);
-		if (rc < 0) {
-			dev_err(phy->phy.dev,
-				"enable phy->fpc_redrive_ldo failed\n");
-			return rc;
-		}
-
-		dev_dbg(phy->phy.dev,
-			"fpc redrive ldo: min_vol:%duV max_vol:%duV\n",
-			phy->redrive_voltage_levels[VOLTAGE_LEVEL_MIN],
-			phy->redrive_voltage_levels[VOLTAGE_LEVEL_MAX]);
+	rc = regulator_set_load(phy->vdd, phy->vdd_max_uA);
+	if (rc < 0) {
+		dev_err(phy->phy.dev, "Unable to set HPM of %s\n", "vdd");
+		return rc;
 	}
 
-	rc = msm_ldo_enable(phy, phy->vdd, phy->vdd_levels,
-			USB_SSPHY_LOAD_DEFAULT);
-	if (rc < 0) {
-		dev_err(phy->phy.dev, "enable phy->vdd failed\n");
-		goto disable_fpc_redrive;
+	rc = regulator_set_voltage(phy->vdd, phy->vdd_levels[min],
+				    phy->vdd_levels[2]);
+	if (rc) {
+		dev_err(phy->phy.dev, "Unable to set voltage for %s\n", "vdd");
+		goto put_vdd_lpm;
 	}
 
-	dev_dbg(phy->phy.dev,
-		"vdd ldo: min_vol:%duV max_vol:%duV\n",
-		phy->vdd_levels[VOLTAGE_LEVEL_MIN],
-		phy->vdd_levels[VOLTAGE_LEVEL_MAX]);
+	dev_dbg(phy->phy.dev, "min_vol:%d max_vol:%d\n",
+		phy->vdd_levels[min], phy->vdd_levels[2]);
 
-	rc = msm_ldo_enable(phy, phy->core_ldo, phy->core_voltage_levels,
-			USB_SSPHY_HPM_LOAD);
+	rc = regulator_enable(phy->vdd);
+	if (rc) {
+		dev_err(phy->phy.dev, "Unable to enable %s\n", "vdd");
+		goto unconfig_vdd;
+	}
+
+	rc = regulator_set_load(phy->core_ldo, phy->core_max_uA);
 	if (rc < 0) {
-		dev_err(phy->phy.dev, "enable phy->core_ldo failed\n");
+		dev_err(phy->phy.dev, "Unable to set HPM of %s\n", "core_ldo");
 		goto disable_vdd;
 	}
 
-	dev_dbg(phy->phy.dev,
-		"core ldo: min_vol:%duV max_vol:%duV\n",
-		phy->core_voltage_levels[VOLTAGE_LEVEL_MIN],
-		phy->core_voltage_levels[VOLTAGE_LEVEL_MAX]);
+	rc = regulator_set_voltage(phy->core_ldo,
+			phy->core_voltage_levels[CORE_LEVEL_MIN],
+			phy->core_voltage_levels[CORE_LEVEL_MAX]);
+	if (rc) {
+		dev_err(phy->phy.dev, "Unable to set voltage for %s\n",
+				"core_ldo");
+		goto put_core_ldo_lpm;
+	}
+
+	rc = regulator_enable(phy->core_ldo);
+	if (rc) {
+		dev_err(phy->phy.dev, "Unable to enable %s\n", "core_ldo");
+		goto unset_core_ldo;
+	}
 
 	return 0;
 
 disable_regulators:
 	rc = regulator_disable(phy->core_ldo);
 	if (rc)
-		dev_err(phy->phy.dev, "disable phy->core_ldo failed\n");
+		dev_err(phy->phy.dev, "Unable to disable %s\n", "core_ldo");
+
+unset_core_ldo:
+	rc = regulator_set_voltage(phy->core_ldo,
+			phy->core_voltage_levels[CORE_LEVEL_NONE],
+			phy->core_voltage_levels[CORE_LEVEL_MAX]);
+	if (rc)
+		dev_err(phy->phy.dev, "Unable to set voltage for %s\n",
+				"core_ldo");
+
+put_core_ldo_lpm:
+	rc = regulator_set_load(phy->core_ldo, 0);
+	if (rc < 0)
+		dev_err(phy->phy.dev, "Unable to set LPM of %s\n", "core_ldo");
 
 disable_vdd:
 	rc = regulator_disable(phy->vdd);
 	if (rc)
-		dev_err(phy->phy.dev, "disable phy->vdd failed\n");
+		dev_err(phy->phy.dev, "Unable to disable %s\n", "vdd");
 
-disable_fpc_redrive:
-	if (phy->fpc_redrive_ldo) {
-		rc = regulator_disable(phy->fpc_redrive_ldo);
-		if (rc)
-			dev_err(phy->phy.dev,
-				"disable phy->fpc_redrive_ldo failed\n");
-	}
+unconfig_vdd:
+	rc = regulator_set_voltage(phy->vdd, phy->vdd_levels[min],
+				    phy->vdd_levels[2]);
+	if (rc)
+		dev_err(phy->phy.dev, "Unable to set voltage for %s\n", "vdd");
+
+put_vdd_lpm:
+	rc = regulator_set_load(phy->vdd, 0);
+	if (rc < 0)
+		dev_err(phy->phy.dev, "Unable to set LPM of %s\n", "vdd");
 
 	return rc < 0 ? rc : 0;
 }
@@ -363,6 +349,18 @@ static int configure_phy_regs(struct usb_phy *uphy,
 	return 0;
 }
 
+static void msm_ssphy_qmp_setmode(struct msm_ssphy_qmp *phy, u32 mode)
+{
+	mode = mode & USB3_DP_COMBO_MODE;
+
+	writel_relaxed(mode,
+			phy->base + phy->phy_reg[USB3_DP_COM_PHY_MODE_CTRL]);
+
+	/* flush the write by reading it */
+	readl_relaxed(phy->base + phy->phy_reg[USB3_DP_COM_PHY_MODE_CTRL]);
+}
+
+
 static void usb_qmp_update_portselect_phymode(struct msm_ssphy_qmp *phy)
 {
 	int val;
@@ -380,12 +378,11 @@ static void usb_qmp_update_portselect_phymode(struct msm_ssphy_qmp *phy)
 	switch (phy->phy.type) {
 	case USB_PHY_TYPE_USB3_AND_DP:
 		/* override hardware control for reset of qmp phy */
-		if (!(phy->phy.flags & PHY_USB_DP_CONCURRENT_MODE)) {
+		if (!(phy->phy.flags & PHY_USB_DP_CONCURRENT_MODE))
 			writel_relaxed(SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
 				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET,
 				phy->base +
 				phy->phy_reg[USB3_DP_COM_RESET_OVRD_CTRL]);
-		}
 
 		/* update port select */
 		if (val > 0) {
@@ -396,13 +393,10 @@ static void usb_qmp_update_portselect_phymode(struct msm_ssphy_qmp *phy)
 		}
 
 		if (!(phy->phy.flags & PHY_USB_DP_CONCURRENT_MODE)) {
-			writel_relaxed(USB3_MODE | DP_MODE,
-				phy->base +
-				phy->phy_reg[USB3_DP_COM_PHY_MODE_CTRL]);
+			msm_ssphy_qmp_setmode(phy, USB3_DP_COMBO_MODE);
 
 			/* bring both USB and DP PHYs PCS block out of reset */
-			writel_relaxed(0x00,
-				phy->base +
+			writel_relaxed(0x00, phy->base +
 				phy->phy_reg[USB3_DP_COM_RESET_OVRD_CTRL]);
 		}
 		break;
@@ -466,9 +460,6 @@ static int msm_ssphy_qmp_init(struct usb_phy *uphy)
 
 	dev_dbg(uphy->dev, "Initializing QMP phy\n");
 
-	if (phy->emulation)
-		return 0;
-
 	ret = msm_ssusb_qmp_ldo_enable(phy, 1);
 	if (ret) {
 		dev_err(phy->phy.dev,
@@ -491,7 +482,7 @@ static int msm_ssphy_qmp_init(struct usb_phy *uphy)
 	ret = configure_phy_regs(uphy, reg);
 	if (ret) {
 		dev_err(uphy->dev, "Failed the main PHY configuration\n");
-		return ret;
+		goto fail;
 	}
 
 	/* perform software reset of PHY common logic */
@@ -522,10 +513,19 @@ static int msm_ssphy_qmp_init(struct usb_phy *uphy)
 		dev_err(uphy->dev, "USB3_PHY_PCS_STATUS:%x\n",
 				readl_relaxed(phy->base +
 					phy->phy_reg[USB3_PHY_PCS_STATUS]));
-		return -EBUSY;
+		ret = -EBUSY;
+		goto fail;
 	};
 
 	return 0;
+fail:
+	phy->in_suspend = true;
+	writel_relaxed(0x00,
+		phy->base + phy->phy_reg[USB3_PHY_POWER_DOWN_CONTROL]);
+	msm_ssphy_qmp_enable_clks(phy, false);
+	msm_ssusb_qmp_ldo_enable(phy, 0);
+
+	return ret;
 }
 
 static int msm_ssphy_qmp_dp_combo_reset(struct usb_phy *uphy)
@@ -685,11 +685,16 @@ static int msm_ssphy_qmp_set_suspend(struct usb_phy *uphy, int suspend)
 	}
 
 	if (suspend) {
-		if (phy->cable_connected)
+		if (phy->cable_connected) {
 			msm_ssusb_qmp_enable_autonomous(phy, 1);
-		else
+		} else {
+			/* Reset phy mode to USB only if DP not connected */
+			if (uphy->type  == USB_PHY_TYPE_USB3_AND_DP &&
+				!(phy->phy.flags & PHY_USB_DP_CONCURRENT_MODE))
+				msm_ssphy_qmp_setmode(phy, USB3_MODE);
 			writel_relaxed(0x00,
 			phy->base + phy->phy_reg[USB3_PHY_POWER_DOWN_CONTROL]);
+		}
 
 		/* Make sure above write completed with PHY */
 		wmb();
@@ -746,6 +751,12 @@ static int msm_ssphy_qmp_notify_disconnect(struct usb_phy *uphy,
 	return 0;
 }
 
+static int msm_ssphy_qmp_vbus_notifier(struct notifier_block *nb,
+		unsigned long event, void *ptr)
+{
+	return 0;
+}
+
 static int msm_ssphy_qmp_dp_notifier(struct notifier_block *nb,
 		unsigned long dp_lane, void *ptr)
 {
@@ -778,6 +789,7 @@ static int msm_ssphy_qmp_extcon_register(struct msm_ssphy_qmp *phy,
 	}
 
 	phy->extcon_dp = edev;
+	phy->phy.vbus_nb.notifier_call = msm_ssphy_qmp_vbus_notifier;
 	phy->dp_nb.notifier_call = msm_ssphy_qmp_dp_notifier;
 	ret = extcon_register_blocking_notifier(edev, EXTCON_DISP_DP,
 								&phy->dp_nb);
@@ -824,6 +836,14 @@ static int msm_ssphy_qmp_get_clks(struct msm_ssphy_qmp *phy, struct device *dev)
 		goto err;
 	}
 
+	phy->pipe_clk_mux = devm_clk_get(dev, "pipe_clk_mux");
+	if (IS_ERR(phy->pipe_clk_mux))
+		phy->pipe_clk_mux = NULL;
+
+	phy->pipe_clk_ext_src = devm_clk_get(dev, "pipe_clk_ext_src");
+	if (IS_ERR(phy->pipe_clk_ext_src))
+		phy->pipe_clk_ext_src = NULL;
+
 	phy->ref_clk_src = devm_clk_get(dev, "ref_clk_src");
 	if (IS_ERR(phy->ref_clk_src))
 		phy->ref_clk_src = NULL;
@@ -867,12 +887,17 @@ static void msm_ssphy_qmp_enable_clks(struct msm_ssphy_qmp *phy, bool on)
 		if (phy->cfg_ahb_clk)
 			clk_prepare_enable(phy->cfg_ahb_clk);
 
+		//select PHY pipe clock
+		clk_set_parent(phy->pipe_clk_mux, phy->pipe_clk_ext_src);
 		clk_prepare_enable(phy->pipe_clk);
 		phy->clk_enabled = true;
 	}
 
 	if (phy->clk_enabled && !on) {
 		clk_disable_unprepare(phy->pipe_clk);
+
+		//select XO instead of PHY pipe clock
+		clk_set_parent(phy->pipe_clk_mux, phy->ref_clk_src);
 
 		if (phy->cfg_ahb_clk)
 			clk_disable_unprepare(phy->cfg_ahb_clk);
@@ -908,7 +933,7 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 		phy->phy.type = USB_PHY_TYPE_USB3_AND_DP;
 
 	if (of_device_is_compatible(dev->of_node,
-			"qcom,usb-ssphy-qmp-usb-or-dp"))
+			"qcom,usb-ssphy-qmp-usb3-or-dp"))
 		phy->phy.type = USB_PHY_TYPE_USB3_OR_DP;
 
 	ret = msm_ssphy_qmp_get_clks(phy, dev);
@@ -942,11 +967,9 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 
 	of_get_property(dev->of_node, "qcom,qmp-phy-reg-offset", &size);
 	if (size) {
-		phy->qmp_phy_reg_offset = devm_kzalloc(dev,
-						size, GFP_KERNEL);
-		if (phy->qmp_phy_reg_offset) {
-			phy->reg_offset_cnt =
-				(size / sizeof(*phy->qmp_phy_reg_offset));
+		phy->phy_reg = devm_kzalloc(dev, size, GFP_KERNEL);
+		if (phy->phy_reg) {
+			phy->reg_offset_cnt = (size / sizeof(*phy->phy_reg));
 			if (phy->reg_offset_cnt > USB3_PHY_REG_MAX) {
 				dev_err(dev, "invalid reg offset count\n");
 				return -EINVAL;
@@ -954,13 +977,11 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 
 			of_property_read_u32_array(dev->of_node,
 				"qcom,qmp-phy-reg-offset",
-				phy->qmp_phy_reg_offset,
-				phy->reg_offset_cnt);
+				phy->phy_reg, phy->reg_offset_cnt);
 		} else {
 			dev_err(dev, "err mem alloc for qmp_phy_reg_offset\n");
 			return -ENOMEM;
 		}
-		phy->phy_reg = phy->qmp_phy_reg_offset;
 	} else {
 		dev_err(dev, "err provide qcom,qmp-phy-reg-offset\n");
 		return -EINVAL;
@@ -983,12 +1004,12 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	if (phy->phy.type != USB_PHY_TYPE_USB3_AND_DP) {
-		res = platform_get_resource_byname(pdev,
-				IORESOURCE_MEM, "vls_clamp_reg");
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+			"vls_clamp_reg");
+	if (res) {
 		phy->vls_clamp_reg = devm_ioremap_resource(dev, res);
 		if (IS_ERR(phy->vls_clamp_reg)) {
-			dev_err(dev, "couldn't find vls_clamp_reg address.\n");
+			dev_err(dev, "err getting vls_clamp_reg address\n");
 			return PTR_ERR(phy->vls_clamp_reg);
 		}
 	}
@@ -1013,39 +1034,31 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 		}
 	}
 
-	phy->emulation = of_property_read_bool(dev->of_node,
-						"qcom,emulation");
-	if (!phy->emulation) {
-		of_get_property(dev->of_node, "qcom,qmp-phy-init-seq", &size);
-		if (size) {
-			if (size % sizeof(*phy->qmp_phy_init_seq)) {
-				dev_err(dev, "invalid init_seq_len\n");
-				return -EINVAL;
-			}
-			phy->qmp_phy_init_seq = devm_kzalloc(dev,
-							size, GFP_KERNEL);
-			if (phy->qmp_phy_init_seq) {
-				phy->init_seq_len =
-					(size / sizeof(*phy->qmp_phy_init_seq));
-
-				of_property_read_u32_array(dev->of_node,
-					"qcom,qmp-phy-init-seq",
-					phy->qmp_phy_init_seq,
-					phy->init_seq_len);
-			} else {
-				dev_err(dev, "error allocating memory for phy_init_seq\n");
-				return -EINVAL;
-			}
-		} else {
-			dev_err(dev, "error need qmp-phy-init-seq\n");
+	of_get_property(dev->of_node, "qcom,qmp-phy-init-seq", &size);
+	if (size) {
+		if (size % sizeof(*phy->qmp_phy_init_seq)) {
+			dev_err(dev, "invalid init_seq_len\n");
 			return -EINVAL;
 		}
+
+		phy->qmp_phy_init_seq = devm_kzalloc(dev, size, GFP_KERNEL);
+		if (!phy->qmp_phy_init_seq)
+			return -ENOMEM;
+
+		phy->init_seq_len = (size / sizeof(*phy->qmp_phy_init_seq));
+		of_property_read_u32_array(dev->of_node,
+				"qcom,qmp-phy-init-seq",
+				phy->qmp_phy_init_seq,
+				phy->init_seq_len);
+	} else {
+		dev_err(dev, "error need qmp-phy-init-seq\n");
+		return -EINVAL;
 	}
 
 	/* Set default core voltage values */
-	phy->core_voltage_levels[VOLTAGE_LEVEL_NONE] = 0;
-	phy->core_voltage_levels[VOLTAGE_LEVEL_MIN] = USB_SSPHY_1P2_VOL_MIN;
-	phy->core_voltage_levels[VOLTAGE_LEVEL_MAX] = USB_SSPHY_1P2_VOL_MAX;
+	phy->core_voltage_levels[CORE_LEVEL_NONE] = 0;
+	phy->core_voltage_levels[CORE_LEVEL_MIN] = USB_SSPHY_1P2_VOL_MIN;
+	phy->core_voltage_levels[CORE_LEVEL_MAX] = USB_SSPHY_1P2_VOL_MAX;
 
 	if (of_get_property(dev->of_node, "qcom,core-voltage-level", &len) &&
 		len == sizeof(phy->core_voltage_levels)) {
@@ -1058,6 +1071,10 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 			goto err;
 		}
 	}
+
+	if (of_property_read_s32(dev->of_node, "qcom,core-max-load-uA",
+				&phy->core_max_uA) || !phy->core_max_uA)
+		phy->core_max_uA = USB_SSPHY_HPM_LOAD;
 
 	if (of_get_property(dev->of_node, "qcom,vdd-voltage-level", &len) &&
 		len == sizeof(phy->vdd_levels)) {
@@ -1075,6 +1092,10 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 		goto err;
 	}
 
+	if (of_property_read_s32(dev->of_node, "qcom,vdd-max-load-uA",
+				&phy->vdd_max_uA) || !phy->vdd_max_uA)
+		phy->vdd_max_uA = USB_SSPHY_HPM_LOAD;
+
 	phy->vdd = devm_regulator_get(dev, "vdd");
 	if (IS_ERR(phy->vdd)) {
 		dev_err(dev, "unable to get vdd supply\n");
@@ -1087,39 +1108,6 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 		dev_err(dev, "unable to get core ldo supply\n");
 		ret = PTR_ERR(phy->core_ldo);
 		goto err;
-	}
-
-	phy->fpc_redrive_ldo = devm_regulator_get_optional(dev, "fpc-redrive");
-	if (IS_ERR(phy->fpc_redrive_ldo)) {
-		phy->fpc_redrive_ldo = NULL;
-		dev_dbg(dev, "no FPC re-drive ldo regulator\n");
-	} else {
-		if (of_get_property(dev->of_node,
-				"qcom,redrive-voltage-level", &len) &&
-				len == sizeof(phy->redrive_voltage_levels)) {
-			ret = of_property_read_u32_array(dev->of_node,
-					"qcom,redrive-voltage-level",
-					(u32 *) phy->redrive_voltage_levels,
-					len / sizeof(u32));
-			if (ret) {
-				dev_err(dev,
-					"err qcom,redrive-voltage-level\n");
-				goto err;
-			}
-		} else {
-			ret = -EINVAL;
-			dev_err(dev, "err inputs for redrive-voltage-level\n");
-			goto err;
-		}
-
-		ret = of_property_read_u32(dev->of_node, "qcom,redrive-load",
-				&phy->redrive_load);
-		if (ret) {
-			dev_err(&pdev->dev, "unable to read redrive load\n");
-			goto err;
-		}
-
-		dev_dbg(dev, "Get FPC re-drive ldo regulator\n");
 	}
 
 	platform_set_drvdata(pdev, phy);

@@ -1,13 +1,6 @@
-/* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2012-2018, 2020, The Linux Foundation. All rights reserved.
  */
 #include "ipa_i.h"
 #include <linux/dmapool.h>
@@ -120,7 +113,7 @@ enum ipa_hw_wdi_errors {
  * @IPA_HW_WDI_TX_FSM_ERROR : Error in the state machine transition
  * @IPA_HW_WDI_TX_COMP_RE_FETCH_FAIL : Error while calculating num RE to bring
  * @IPA_HW_WDI_CH_ERR_RESERVED : Reserved - Not available for CPU to use
-*/
+ */
 enum ipa_hw_wdi_ch_errors {
 	IPA_HW_WDI_CH_ERR_NONE                 = 0,
 	IPA_HW_WDI_TX_COMP_RING_WP_UPDATE_FAIL = 1,
@@ -214,7 +207,7 @@ struct IpaHwWdi2TxSetUpCmdData_t {
  *
  * Parameters are sent as pointer thus should be reside in address accessible
  * to HW
-*/
+ */
 struct IpaHwWdiRxSetUpCmdData_t {
 	u32 rx_ring_base_pa;
 	u32 rx_ring_size;
@@ -243,7 +236,7 @@ struct IpaHwWdi2RxSetUpCmdData_t {
  * @reserved : Reserved
  *
  * The parameters are passed as immediate params in the shared memory
-*/
+ */
 union IpaHwWdiRxExtCfgCmdData_t {
 	struct IpaHwWdiRxExtCfgCmdParams_t {
 		u32 ipa_pipe_number:8;
@@ -305,19 +298,20 @@ struct IpaHwEventLogInfoData_t *uc_event_top_mmio)
 		return;
 	}
 
-	if (uc_event_top_mmio->statsInfo.featureInfo[IPA_HW_FEATURE_WDI].
-		params.size != sizeof(struct IpaHwStatsWDIInfoData_t)) {
-		IPAERR("wdi stats sz invalid exp=%zu is=%u\n",
-			sizeof(struct IpaHwStatsWDIInfoData_t),
-			uc_event_top_mmio->statsInfo.
-			featureInfo[IPA_HW_FEATURE_WDI].params.size);
+if (uc_event_top_mmio->statsInfo.featureInfo[IPA_HW_FEATURE_WDI].params.size !=
+sizeof(struct IpaHwStatsWDIInfoData_t)) {
+	IPAERR("wdi stats sz invalid exp=%zu is=%u\n",
+	sizeof(struct IpaHwStatsWDIInfoData_t),
+	uc_event_top_mmio->statsInfo.featureInfo[IPA_HW_FEATURE_WDI].params.size
+	);
 		return;
-	}
+}
 
-	ipa_ctx->uc_wdi_ctx.wdi_uc_stats_ofst = uc_event_top_mmio->
-		statsInfo.baseAddrOffset + uc_event_top_mmio->statsInfo.
-		featureInfo[IPA_HW_FEATURE_WDI].params.offset;
-	IPAERR("WDI stats ofst=0x%x\n", ipa_ctx->uc_wdi_ctx.wdi_uc_stats_ofst);
+ipa_ctx->uc_wdi_ctx.wdi_uc_stats_ofst =
+uc_event_top_mmio->statsInfo.baseAddrOffset +
+uc_event_top_mmio->statsInfo.featureInfo[IPA_HW_FEATURE_WDI].params.offset;
+IPAERR("WDI stats ofst=0x%x\n", ipa_ctx->uc_wdi_ctx.wdi_uc_stats_ofst);
+
 	if (ipa_ctx->uc_wdi_ctx.wdi_uc_stats_ofst +
 		sizeof(struct IpaHwStatsWDIInfoData_t) >=
 		ipa_ctx->ctrl->ipa_reg_base_ofst +
@@ -441,7 +435,7 @@ int ipa2_get_wdi_stats(struct IpaHwStatsWDIInfoData_t *stats)
 
 int ipa2_wdi_init(void)
 {
-	struct ipa_uc_hdlrs uc_wdi_cbs = { 0 };
+	struct ipa_uc_hdlrs uc_wdi_cbs = { NULL};
 
 	uc_wdi_cbs.ipa_uc_event_hdlr = ipa_uc_wdi_event_handler;
 	uc_wdi_cbs.ipa_uc_event_log_info_hdlr =
@@ -469,7 +463,7 @@ static int ipa_create_uc_smmu_mapping_pa(phys_addr_t pa, size_t len,
 		return -EINVAL;
 	}
 
-	ret = ipa_iommu_map(cb->mapping->domain, va, rounddown(pa, PAGE_SIZE),
+	ret = ipa_iommu_map(cb->iommu_domain, va, rounddown(pa, PAGE_SIZE),
 			true_len,
 			device ? (prot | IOMMU_MMIO) : prot);
 	if (ret) {
@@ -510,7 +504,7 @@ static int ipa_create_uc_smmu_mapping_sgt(struct sg_table *sgt,
 		phys = page_to_phys(sg_page(sg));
 		len = PAGE_ALIGN(sg->offset + sg->length);
 
-		ret = ipa_iommu_map(cb->mapping->domain, va, phys, len, prot);
+		ret = ipa_iommu_map(cb->iommu_domain, va, phys, len, prot);
 		if (ret) {
 			IPAERR("iommu map failed for pa=%pa len=%zu\n",
 					&phys, len);
@@ -527,7 +521,7 @@ static int ipa_create_uc_smmu_mapping_sgt(struct sg_table *sgt,
 
 bad_mapping:
 	for_each_sg(sgt->sgl, sg, count, i)
-		iommu_unmap(cb->mapping->domain, sg_dma_address(sg),
+		iommu_unmap(cb->iommu_domain, sg_dma_address(sg),
 				sg_dma_len(sg));
 	return -EINVAL;
 }
@@ -554,7 +548,7 @@ static void ipa_release_uc_smmu_mappings(enum ipa_client_type client)
 	for (i = start; i <= end; i++) {
 		if (wdi_res[i].valid) {
 			for (j = 0; j < wdi_res[i].nents; j++) {
-				iommu_unmap(cb->mapping->domain,
+				iommu_unmap(cb->iommu_domain,
 					wdi_res[i].res[j].iova,
 					wdi_res[i].res[j].size);
 				ipa_ctx->wdi_map_cnt--;
@@ -576,8 +570,10 @@ static void ipa_save_uc_smmu_mapping_pa(int res_idx, phys_addr_t pa,
 			&pa, iova, len);
 	wdi_res[res_idx].res = kzalloc(sizeof(*wdi_res[res_idx].res),
 					GFP_KERNEL);
-	if (!wdi_res[res_idx].res)
-		BUG();
+	if (!wdi_res[res_idx].res) {
+		WARN_ON(1);
+		return;
+	}
 	wdi_res[res_idx].nents = 1;
 	wdi_res[res_idx].valid = true;
 	wdi_res[res_idx].res->pa = rounddown(pa, PAGE_SIZE);
@@ -603,8 +599,10 @@ static void ipa_save_uc_smmu_mapping_sgt(int res_idx, struct sg_table *sgt,
 
 	wdi_res[res_idx].res = kcalloc(sgt->nents,
 		sizeof(*wdi_res[res_idx].res), GFP_KERNEL);
-	if (!wdi_res[res_idx].res)
-		BUG();
+	if (!wdi_res[res_idx].res) {
+		WARN_ON(1);
+		return;
+	}
 	wdi_res[res_idx].nents = sgt->nents;
 	wdi_res[res_idx].valid = true;
 	for_each_sg(sgt->sgl, sg, sgt->nents, i) {
@@ -672,7 +670,7 @@ int ipa2_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 			ipa_save_uc_smmu_mapping_sgt(res_idx, sgt, *iova);
 			break;
 		default:
-			BUG();
+			WARN_ON(1);
 		}
 	}
 
@@ -1653,7 +1651,7 @@ int ipa2_broadcast_wdi_quota_reach_ind(uint32_t fid,
 {
 	IPAERR("Quota reached indication on fis(%d) Mbytes(%lu)\n",
 			  fid,
-			  (unsigned long int) num_bytes);
+			  (unsigned long) num_bytes);
 	ipa_broadcast_quota_reach_ind(0, IPA_UPSTEAM_WLAN);
 	return 0;
 }
@@ -1854,7 +1852,7 @@ int ipa2_create_wdi_mapping(u32 num_buffers, struct ipa_wdi_buffer_info *info)
 	for (i = 0; i < num_buffers; i++) {
 		IPADBG("i=%d pa=0x%pa iova=0x%lx sz=0x%zx\n", i,
 			&info[i].pa, info[i].iova, info[i].size);
-		info[i].result = ipa_iommu_map(cb->iommu,
+		info[i].result = ipa_iommu_map(cb->iommu_domain,
 			rounddown(info[i].iova, PAGE_SIZE),
 			rounddown(info[i].pa, PAGE_SIZE),
 			roundup(info[i].size + info[i].pa -
@@ -1884,7 +1882,7 @@ int ipa2_release_wdi_mapping(u32 num_buffers, struct ipa_wdi_buffer_info *info)
 	for (i = 0; i < num_buffers; i++) {
 		IPADBG("i=%d pa=0x%pa iova=0x%lx sz=0x%zx\n", i,
 			&info[i].pa, info[i].iova, info[i].size);
-		info[i].result = iommu_unmap(cb->iommu,
+		info[i].result = iommu_unmap(cb->iommu_domain,
 			rounddown(info[i].iova, PAGE_SIZE),
 			roundup(info[i].size + info[i].pa -
 				rounddown(info[i].pa, PAGE_SIZE), PAGE_SIZE));

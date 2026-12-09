@@ -1,13 +1,6 @@
-/* Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2015-2019, The Linux Foundation. All rights reserved.
  */
 
 
@@ -245,7 +238,6 @@ int ipa3_dma_init(void)
 	ipa_dma_ctx_t = kzalloc(sizeof(*(ipa3_dma_ctx)), GFP_KERNEL);
 
 	if (!ipa_dma_ctx_t) {
-		IPADMA_ERR("kzalloc error.\n");
 		res = -ENOMEM;
 		goto init_unlock;
 	}
@@ -693,7 +685,8 @@ int ipa3_dma_sync_memcpy(u64 dest, u64 src, int len)
 		mutex_lock(&ipa3_dma_ctx->sync_lock);
 		head_descr = list_first_entry(&cons_sys->head_desc_list,
 					struct ipa3_dma_xfer_wrapper, link);
-		BUG_ON(xfer_descr != head_descr);
+		/* Unexpected transfer sent from HW */
+		ipa_assert_on(xfer_descr != head_descr);
 	}
 	mutex_unlock(&ipa3_dma_ctx->sync_lock);
 
@@ -822,7 +815,7 @@ int ipa3_dma_async_memcpy(u64 dest, u64 src, int len,
 	ep_idx = ipa3_get_ep_mapping(IPA_CLIENT_MEMCPY_DMA_ASYNC_PROD);
 	if (-1 == ep_idx) {
 		IPADMA_ERR("Client %u is not mapped\n",
-			IPA_CLIENT_MEMCPY_DMA_SYNC_PROD);
+			IPA_CLIENT_MEMCPY_DMA_ASYNC_PROD);
 		return -EFAULT;
 	}
 	prod_sys = ipa3_ctx->ep[ep_idx].sys;
@@ -830,7 +823,6 @@ int ipa3_dma_async_memcpy(u64 dest, u64 src, int len,
 	xfer_descr = kmem_cache_zalloc(ipa3_dma_ctx->ipa_dma_xfer_wrapper_cache,
 					GFP_KERNEL);
 	if (!xfer_descr) {
-		IPADMA_ERR("failed to alloc xfrer descr wrapper\n");
 		res = -ENOMEM;
 		goto fail_mem_alloc;
 	}
@@ -1097,11 +1089,9 @@ void ipa3_dma_async_memcpy_notify_cb(void *priv
 	struct ipa3_dma_xfer_wrapper *xfer_descr_expected;
 	struct ipa3_sys_context *sys;
 	unsigned long flags;
-	struct ipa_mem_buffer *mem_info;
 
 	IPADMA_FUNC_ENTRY();
 
-	mem_info = (struct ipa_mem_buffer *)data;
 	ep_idx = ipa3_get_ep_mapping(IPA_CLIENT_MEMCPY_DMA_ASYNC_CONS);
 	if (ep_idx < 0) {
 		IPADMA_ERR("IPA Client mapping failed\n");
@@ -1196,19 +1186,13 @@ static ssize_t ipa3_dma_debugfs_reset_statistics(struct file *file,
 					size_t count,
 					loff_t *ppos)
 {
-	unsigned long missing;
 	s8 in_num = 0;
+	int ret;
 
-	if (sizeof(dbg_buff) < count + 1)
-		return -EFAULT;
+	ret = kstrtos8_from_user(ubuf, count, 0, &in_num);
+	if (ret)
+		return ret;
 
-	missing = copy_from_user(dbg_buff, ubuf, count);
-	if (missing)
-		return -EFAULT;
-
-	dbg_buff[count] = '\0';
-	if (kstrtos8(dbg_buff, 0, &in_num))
-		return -EFAULT;
 	switch (in_num) {
 	case 0:
 		if (ipa3_dma_work_pending())
@@ -1231,8 +1215,7 @@ const struct file_operations ipa3_ipadma_stats_ops = {
 
 static void ipa3_dma_debugfs_init(void)
 {
-	const mode_t read_write_mode = S_IRUSR | S_IRGRP | S_IROTH |
-			S_IWUSR | S_IWGRP | S_IWOTH;
+	const mode_t read_write_mode = 0666;
 
 	dent = debugfs_create_dir("ipa_dma", 0);
 	if (IS_ERR(dent)) {

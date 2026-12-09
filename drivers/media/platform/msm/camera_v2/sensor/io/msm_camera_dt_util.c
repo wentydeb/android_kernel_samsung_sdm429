@@ -1,4 +1,5 @@
-/* Copyright (c) 2013-2019, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -14,7 +15,6 @@
 #include "msm_camera_io_util.h"
 #include "msm_camera_i2c_mux.h"
 #include "msm_cci.h"
-#include <media/adsp-shmem-device.h>
 
 #define CAM_SENSOR_PINCTRL_STATE_SLEEP "cam_suspend"
 #define CAM_SENSOR_PINCTRL_STATE_DEFAULT "cam_default"
@@ -35,14 +35,14 @@ int msm_camera_fill_vreg_params(struct camera_vreg_t *cam_vreg,
 
 	/* Validate input parameters */
 	if (!cam_vreg || !power_setting) {
-		pr_err("%s:%d failed: cam_vreg %pK power_setting %pK", __func__,
-			__LINE__,  cam_vreg, power_setting);
+		pr_err("%s:%d failed: cam_vreg %pK power_setting %pK\n",
+			__func__, __LINE__,  cam_vreg, power_setting);
 		return -EINVAL;
 	}
 
 	/* Validate size of num_vreg */
 	if (num_vreg <= 0) {
-		pr_err("failed: num_vreg %d", num_vreg);
+		pr_err("failed: num_vreg %d\n", num_vreg);
 		return -EINVAL;
 	}
 
@@ -485,7 +485,7 @@ int msm_camera_get_dt_power_setting_data(struct device_node *of_node,
 
 	struct msm_sensor_power_setting *power_setting;
 	uint16_t *power_setting_size, size = 0;
-	bool need_reverse = 0;
+	bool need_reverse = false;
 
 	if (!power_info)
 		return -EINVAL;
@@ -650,10 +650,10 @@ int msm_camera_get_dt_power_setting_data(struct device_node *of_node,
 	size = *power_setting_size;
 
 	if (NULL != ps && 0 != size)
-		need_reverse = 1;
+		need_reverse = true;
 
 	power_info->power_down_setting =
-		kzalloc(sizeof(*ps) * size, GFP_KERNEL);
+		kcalloc(size, sizeof(*ps), GFP_KERNEL);
 
 	if (!power_info->power_down_setting) {
 		pr_err("%s failed %d\n", __func__, __LINE__);
@@ -1277,8 +1277,8 @@ static int msm_camera_disable_i2c_mux(struct msm_camera_i2c_conf *i2c_conf)
 }
 
 int msm_camera_pinctrl_init(
-	struct msm_pinctrl_info *sensor_pctrl, struct device *dev) {
-
+	struct msm_pinctrl_info *sensor_pctrl, struct device *dev)
+{
 	sensor_pctrl->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR_OR_NULL(sensor_pctrl->pinctrl)) {
 		pr_err("%s:%d Getting pinctrl handle failed\n",
@@ -1305,8 +1305,8 @@ int msm_camera_pinctrl_init(
 }
 
 static int msm_cam_sensor_handle_reg_gpio(int seq_val,
-	struct msm_camera_gpio_conf *gconf, int val) {
-
+	struct msm_camera_gpio_conf *gconf, int val)
+{
 	int gpio_offset = -1;
 
 	if (!gconf) {
@@ -1369,7 +1369,7 @@ int32_t msm_sensor_driver_get_gpio_data(
 
 	/* Validate input parameters */
 	if (!of_node) {
-		pr_err("failed: invalid param of_node %pK", of_node);
+		pr_err("failed: invalid param of_node %pK\n", of_node);
 		return -EINVAL;
 	}
 
@@ -1425,22 +1425,6 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 	int rc = 0, index = 0, no_gpio = 0, ret = 0;
 	struct msm_sensor_power_setting *power_setting = NULL;
 
-	if (adsp_shmem_get_state() != CAMERA_STATUS_END) {
-		/* camera still in use from aDSP side */
-		ctrl->cam_pinctrl_status = 0;
-
-		if (device_type == MSM_CAMERA_PLATFORM_DEVICE) {
-			rc = sensor_i2c_client->i2c_func_tbl->i2c_util(
-				sensor_i2c_client, MSM_CCI_INIT);
-			if (rc < 0) {
-				pr_err("%s cci_init failed\n", __func__);
-				goto power_up_failed;
-			}
-		}
-
-		return rc;
-	}
-
 	CDBG("%s:%d\n", __func__, __LINE__);
 	if (!ctrl || !sensor_i2c_client) {
 		pr_err("failed ctrl %pK sensor_i2c_client %pK\n", ctrl,
@@ -1467,7 +1451,7 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 		ret = pinctrl_select_state(ctrl->pinctrl_info.pinctrl,
 			ctrl->pinctrl_info.gpio_state_active);
 		if (ret)
-			pr_err("%s:%d cannot set pin to active state",
+			pr_err("%s:%d cannot set pin to active state\n",
 				__func__, __LINE__);
 	}
 	for (index = 0; index < ctrl->power_setting_size; index++) {
@@ -1477,20 +1461,21 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 		switch (power_setting->seq_type) {
 		case SENSOR_CLK:
 			if (power_setting->seq_val >= ctrl->clk_info_size) {
-				pr_err_ratelimited("%s clk index %d >= max %zu\n",
-				  __func__, power_setting->seq_val,
-				ctrl->clk_info_size);
+				pr_err_ratelimited("%s clk %d >=max %zu\n"
+					, __func__,
+					power_setting->seq_val,
+					ctrl->clk_info_size);
 				goto power_up_failed;
 			}
 			if (power_setting->config_val)
-				ctrl->clk_info[power_setting->seq_val].
-					clk_rate = power_setting->config_val;
+				ctrl->clk_info[power_setting->seq_val]
+					.clk_rate = power_setting->config_val;
 			rc = msm_camera_clk_enable(ctrl->dev,
 				ctrl->clk_info, ctrl->clk_ptr,
 				ctrl->clk_info_size, true);
 			if (rc < 0) {
 				pr_err_ratelimited("%s: clk enable failed\n",
-				 __func__);
+					__func__);
 				goto power_up_failed;
 			}
 			break;
@@ -1673,20 +1658,6 @@ int msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 			sensor_i2c_client);
 		return -EINVAL;
 	}
-
-	if (adsp_shmem_get_state() != CAMERA_STATUS_END) {
-		/* camera still in use from aDSP side */
-
-		if (device_type == MSM_CAMERA_PLATFORM_DEVICE)
-			sensor_i2c_client->i2c_func_tbl->i2c_util(
-			sensor_i2c_client, MSM_CCI_RELEASE);
-		ctrl->cam_pinctrl_status = 0;
-		msm_camera_request_gpio_table(
-			ctrl->gpio_conf->cam_gpio_req_tbl,
-			ctrl->gpio_conf->cam_gpio_req_tbl_size, 0);
-		return ret;
-	}
-
 	if (device_type == MSM_CAMERA_PLATFORM_DEVICE)
 		sensor_i2c_client->i2c_func_tbl->i2c_util(
 			sensor_i2c_client, MSM_CCI_RELEASE);
@@ -1698,12 +1669,10 @@ int msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 		CDBG("%s type %d\n", __func__, pd->seq_type);
 		switch (pd->seq_type) {
 		case SENSOR_CLK:
-			if (ctrl->cam_pinctrl_status) { /* adsp */
-				msm_camera_clk_enable(ctrl->dev,
-					ctrl->clk_info, ctrl->clk_ptr,
-					ctrl->clk_info_size, false);
-			}
-			break;
+			msm_camera_clk_enable(ctrl->dev,
+				ctrl->clk_info, ctrl->clk_ptr,
+				ctrl->clk_info_size, false);
+				break;
 		case SENSOR_GPIO:
 			if (pd->seq_val >= SENSOR_GPIO_MAX ||
 				!ctrl->gpio_conf->gpio_num_info) {
@@ -1770,21 +1739,18 @@ int msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 				(pd->delay * 1000) + 1000);
 		}
 	}
-
 	if (ctrl->cam_pinctrl_status) {
 		ret = pinctrl_select_state(ctrl->pinctrl_info.pinctrl,
-			ctrl->pinctrl_info.gpio_state_suspend);
+				ctrl->pinctrl_info.gpio_state_suspend);
 		if (ret)
-			pr_err("%s:%d cannot set pin to suspend state",
-			__func__, __LINE__);
+			pr_err("%s:%d cannot set pin to suspend state\n",
+				__func__, __LINE__);
 		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
-		msm_camera_request_gpio_table(
-		ctrl->gpio_conf->cam_gpio_req_tbl,
-		ctrl->gpio_conf->cam_gpio_req_tbl_size, 0);
 	}
 	ctrl->cam_pinctrl_status = 0;
-
+	msm_camera_request_gpio_table(
+		ctrl->gpio_conf->cam_gpio_req_tbl,
+		ctrl->gpio_conf->cam_gpio_req_tbl_size, 0);
 	CDBG("%s exit\n", __func__);
 	return 0;
 }
-

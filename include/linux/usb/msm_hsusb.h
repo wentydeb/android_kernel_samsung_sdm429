@@ -1,17 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* include/linux/usb/msm_hsusb.h
  *
  * Copyright (C) 2008 Google, Inc.
  * Author: Brian Swetland <swetland@google.com>
- * Copyright (c) 2009-2020, The Linux Foundation. All rights reserved.
- *
- * This software is licensed under the terms of the GNU General Public
- * License version 2, as published by the Free Software Foundation, and
- * may be copied, distributed, and modified under those terms.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Copyright (c) 2009-2021 The Linux Foundation. All rights reserved.
  *
  */
 
@@ -30,6 +22,17 @@
 #include <linux/usb_bam.h>
 #include <linux/extcon.h>
 #include <linux/regulator/driver.h>
+
+/**
+ * Used different VDDCX voltage values
+ */
+enum usb_vdd_value {
+	VDD_NONE = 0,
+	VDD_MIN,
+	VDD_MAX,
+	VDD_VAL_MAX,
+};
+
 /**
  * Requested USB votes for NOC frequency
  *
@@ -167,11 +170,6 @@ enum usb_id_state {
  * @phy_irq_pending: Gets set when PHY IRQ arrives in LPM.
  * @id_state: Indicates USBID line status.
  * @rm_pulldown: Indicates pulldown status on D+ and D- data lines.
- * @extcon_vbus: Used for VBUS notification registration.
- * @extcon_id: Used for ID notification registration.
- * @vbus_nb: Notification callback for VBUS event.
- * @id_nb: Notification callback for ID event.
- * @extcon_registered: indicates if extcon notifier registered or not.
  * @dpdm_desc: Regulator descriptor for D+ and D- voting.
  * @dpdm_rdev: Regulator class device for dpdm regulator.
  * @dbg_idx: Dynamic debug buffer Index.
@@ -181,8 +179,7 @@ enum usb_id_state {
 		nominal mode.
  * @sdp_check: SDP detection work in case of USB_FLOAT power supply
  * @notify_charger_work: Charger notification work.
- * @extcon_register_work: Extcon registration work.
- * @psy_nb: Notification callback for PSY registration.
+ * @enable_sdp_check_timer: Timer for SDP charger to check enumeration.
  */
 struct msm_otg {
 	struct usb_phy phy;
@@ -295,11 +292,6 @@ struct msm_otg {
 	bool phy_irq_pending;
 	enum usb_id_state id_state;
 	bool rm_pulldown;
-	struct extcon_dev       *extcon_vbus;
-	struct extcon_dev       *extcon_id;
-	struct notifier_block   vbus_nb;
-	struct notifier_block   id_nb;
-	bool			extcon_registered;
 	struct regulator_desc	dpdm_rdesc;
 	struct regulator_dev	*dpdm_rdev;
 /* Maximum debug message length */
@@ -318,13 +310,13 @@ struct msm_otg {
 	struct delayed_work perf_vote_work;
 	struct delayed_work sdp_check;
 	struct work_struct notify_charger_work;
-	struct work_struct extcon_register_work;
-	struct notifier_block psy_nb;
 	bool enable_sdp_check_timer;
 };
 
 struct ci13xxx_platform_data {
 	u8 usb_core_id;
+	int *tlmm_init_seq;
+	int tlmm_seq_count;
 	/*
 	 * value of 2^(log2_itc-1) will be used as the interrupt threshold
 	 * (ITC), when log2_itc is between 1 to 7.
@@ -341,7 +333,8 @@ void msm_bam_set_usb_host_dev(struct device *dev);
 int msm_do_bam_disable_enable(enum usb_ctrl ctrl);
 #else
 static inline void msm_bam_set_usb_host_dev(struct device *dev) {}
-int msm_do_bam_disable_enable(enum usb_ctrl ctrl) { return true; }
+static inline int msm_do_bam_disable_enable(enum usb_ctrl ctrl)
+{ return true; }
 #endif
 #ifdef CONFIG_USB_CI13XXX_MSM
 void msm_hw_soft_reset(void);

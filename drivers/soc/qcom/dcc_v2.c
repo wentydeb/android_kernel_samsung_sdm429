@@ -1,14 +1,8 @@
-/* Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
  */
+
 #include <linux/module.h>
 #include <linux/bitops.h>
 #include <linux/cdev.h>
@@ -22,6 +16,7 @@
 #include <linux/uaccess.h>
 #include <soc/qcom/memory_dump.h>
 #include <soc/qcom/scm.h>
+#include <soc/qcom/minidump.h>
 #include <dt-bindings/soc/qcom,dcc_v2.h>
 
 #define TIMEOUT_US		(100)
@@ -31,35 +26,47 @@
 #define BVAL(val, n)		((val & BIT(n)) >> n)
 
 #define dcc_writel(drvdata, val, off)					\
-	__raw_writel((val), drvdata->base + off)
+	__raw_writel((val), drvdata->base + dcc_offset_conv(drvdata, off))
 #define dcc_readl(drvdata, off)						\
-	__raw_readl(drvdata->base + off)
+	__raw_readl(drvdata->base + dcc_offset_conv(drvdata, off))
 
 #define dcc_sram_readl(drvdata, off)					\
 	__raw_readl(drvdata->ram_base + off)
 
-#define HLOS_LIST_START			1
+#define HLOS_LIST_START			0
 
 /* DCC registers */
 #define DCC_HW_VERSION			(0x00)
 #define DCC_HW_INFO			(0x04)
-#define DCC_EXEC_CTRL			(0x08)
-#define DCC_STATUS			(0x0C)
-#define DCC_CFG				(0x10)
-#define DCC_FDA_CURR			(0x14)
-#define DCC_LLA_CURR			(0x18)
-#define DCC_LL_LOCK(m)			(0x1C + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_CFG(m)			(0x20 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_BASE(m)			(0x24 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_FD_BASE(m)			(0x28 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_TIMEOUT(m)		(0x2c + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_INT_ENABLE(m)		(0x30 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_INT_STATUS(m)		(0x34 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_FDA_CAPTURED(m)		(0x38 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LLA_CAPTURED(m)		(0x3C + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_CRC_CAPTURED(m)		(0x40 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_SW_TRIGGER(m)		(0x44 + 0x80 * (m + HLOS_LIST_START))
-#define DCC_LL_BUS_ACCESS_STATUS(m)	(0x48 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_SRAM_SIZE_INFO		(0x08)
+#define DCC_APU_INFO			(0x0C)
+#define DCC_LL_NUM_INFO			(0x10)
+#define DCC_TIMEOUT_SIGNATURE		(0x14)
+#define DCC_EXEC_CTRL			(0x18)
+#define DCC_STATUS			(0x1C)
+#define DCC_CFG				(0x20)
+#define DCC_FDA_CURR			(0x24)
+#define DCC_LLA_CURR			(0x28)
+#define DCC_LL_LOCK(m)			(0x2C + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_CFG(m)			(0x30 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_BASE(m)			(0x34 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_FD_BASE(m)			(0x38 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_TIMEOUT(m)		(0x3c + 0x80 * (m + HLOS_LIST_START))
+#define DCC_TRANS_TIMEOUT(m)		(0x40 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_INT_ENABLE(m)		(0x44 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_INT_STATUS(m)		(0x48 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_FDA_CAPTURED(m)		(0x4C + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LLA_CAPTURED(m)		(0x50 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_CRC_CAPTURED(m)		(0x54 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_SW_TRIGGER(m)		(0x58 + 0x80 * (m + HLOS_LIST_START))
+#define DCC_LL_BUS_ACCESS_STATUS(m)	(0x5C + 0x80 * (m + HLOS_LIST_START))
+
+#define DCC_MAP2_LEVEL1			(0x18)
+#define DCC_MAP2_OFFSET1		(0x10)
+#define DCC_MAP2_LEVEL2			(0x44)
+#define DCC_MAP2_OFFSET2		(0x14)
+
+#define DCC_FIX_LOOP_OFFSET		(16)
 
 #define DCC_REG_DUMP_MAGIC_V2		(0x42445953)
 #define DCC_REG_DUMP_VER		(1)
@@ -79,7 +86,7 @@
 #define DCC_AHB_IND			0x00
 #define DCC_APB_IND			BIT(29)
 
-#define DCC_MAX_LINK_LIST		5
+#define DCC_MAX_LINK_LIST		8
 #define DCC_INVALID_LINK_LIST		0xFF
 
 enum dcc_func_type {
@@ -135,21 +142,35 @@ struct dcc_drvdata {
 	void __iomem		*ram_base;
 	uint32_t		ram_size;
 	uint32_t		ram_offset;
-	enum dcc_data_sink	data_sink;
-	enum dcc_func_type	func_type[DCC_MAX_LINK_LIST];
+	enum dcc_data_sink	*data_sink;
+	enum dcc_func_type	*func_type;
 	uint32_t		ram_cfg;
 	uint32_t		ram_start;
-	bool			enable[DCC_MAX_LINK_LIST];
-	bool			configured[DCC_MAX_LINK_LIST];
+	bool			*enable;
+	bool			*configured;
 	bool			interrupt_disable;
+	bool			memory_map2;
 	char			*sram_node;
 	struct cdev		sram_dev;
 	struct class		*sram_class;
-	struct list_head	cfg_head[DCC_MAX_LINK_LIST];
-	uint32_t		nr_config[DCC_MAX_LINK_LIST];
+	struct list_head	*cfg_head;
+	uint32_t		*nr_config;
+	uint32_t		nr_link_list;
 	uint8_t			curr_list;
-	uint8_t			cti_trig;
+	uint8_t			*cti_trig;
+	uint8_t			loopoff;
 };
+
+static uint32_t dcc_offset_conv(struct dcc_drvdata *drvdata, uint32_t off)
+{
+	if (!drvdata->memory_map2) {
+		if ((off & 0x7F) > DCC_MAP2_LEVEL2)
+			return (off - DCC_MAP2_OFFSET2);
+		else if ((off & 0x7F) > DCC_MAP2_LEVEL1)
+			return (off - DCC_MAP2_OFFSET1);
+	}
+	return (off);
+}
 
 static int dcc_sram_writel(struct dcc_drvdata *drvdata,
 					uint32_t val, uint32_t off)
@@ -173,7 +194,7 @@ static void dcc_sram_memset(const struct device *dev, void __iomem *dst,
 	if (!count || !IS_ALIGNED((unsigned long)dst, 4)
 	    || !IS_ALIGNED((unsigned long)count, 4)) {
 		dev_err(dev,
-			"Target address or size not aligned with 4 bytes");
+			"Target address or size not aligned with 4 bytes\n");
 		return;
 	}
 
@@ -182,6 +203,25 @@ static void dcc_sram_memset(const struct device *dev, void __iomem *dst,
 		dst += 4;
 		count -= 4;
 	}
+}
+
+static int dcc_sram_memcpy(void *to, const void __iomem *from,
+							size_t count)
+{
+	if (!count || (!IS_ALIGNED((unsigned long)from, 4) ||
+			!IS_ALIGNED((unsigned long)to, 4) ||
+			!IS_ALIGNED((unsigned long)count, 4))) {
+		return -EINVAL;
+	}
+
+	while (count >= 4) {
+		*(unsigned int *)to = __raw_readl_no_log(from);
+		to += 4;
+		from += 4;
+		count -= 4;
+	}
+
+	return 0;
 }
 
 static bool dcc_ready(struct dcc_drvdata *drvdata)
@@ -200,8 +240,10 @@ static int dcc_read_status(struct dcc_drvdata *drvdata)
 {
 	int curr_list;
 	uint32_t bus_status;
+	uint32_t ll_cfg = 0;
+	uint32_t tmp_ll_cfg = 0;
 
-	for (curr_list = 0; curr_list < DCC_MAX_LINK_LIST; curr_list++) {
+	for (curr_list = 0; curr_list < drvdata->nr_link_list; curr_list++) {
 		if (!drvdata->enable[curr_list])
 			continue;
 
@@ -211,11 +253,15 @@ static int dcc_read_status(struct dcc_drvdata *drvdata)
 		if (bus_status) {
 
 			dev_err(drvdata->dev,
-				"Read access error for list %d err: 0x%x",
+				"Read access error for list %d err: 0x%x.\n",
 				curr_list, bus_status);
 
+			ll_cfg = dcc_readl(drvdata, DCC_LL_CFG(curr_list));
+			tmp_ll_cfg = ll_cfg & ~BIT(9);
+			dcc_writel(drvdata, tmp_ll_cfg, DCC_LL_CFG(curr_list));
 			dcc_writel(drvdata, 0x3,
 				   DCC_LL_BUS_ACCESS_STATUS(curr_list));
+			dcc_writel(drvdata, ll_cfg, DCC_LL_CFG(curr_list));
 			return -ENODATA;
 		}
 	}
@@ -227,20 +273,19 @@ static int dcc_sw_trigger(struct dcc_drvdata *drvdata)
 {
 	int ret = 0;
 	int curr_list;
+	uint32_t ll_cfg = 0;
+	uint32_t tmp_ll_cfg = 0;
 
 	mutex_lock(&drvdata->mutex);
 
-	if (!dcc_ready(drvdata)) {
-		dev_err(drvdata->dev, "DCC is not ready\n");
-		ret = -EBUSY;
-		goto err;
-	}
-
-	for (curr_list = 0; curr_list < DCC_MAX_LINK_LIST; curr_list++) {
+	for (curr_list = 0; curr_list < drvdata->nr_link_list; curr_list++) {
 		if (!drvdata->enable[curr_list])
 			continue;
-
+		ll_cfg = dcc_readl(drvdata, DCC_LL_CFG(curr_list));
+		tmp_ll_cfg = ll_cfg & ~BIT(9);
+		dcc_writel(drvdata, tmp_ll_cfg, DCC_LL_CFG(curr_list));
 		dcc_writel(drvdata, 1, DCC_LL_SW_TRIGGER(curr_list));
+		dcc_writel(drvdata, ll_cfg, DCC_LL_CFG(curr_list));
 	}
 
 	if (!dcc_ready(drvdata)) {
@@ -282,7 +327,6 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 				/* write new offset = 1 to continue
 				 * processing the list
 				 */
-				link |= ((0x1 << 8) & BM(8, 14));
 				ret = dcc_sram_writel(drvdata,
 							link, sram_offset);
 				if (ret)
@@ -299,19 +343,19 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 			ret = dcc_sram_writel(drvdata, addr, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 
 			ret = dcc_sram_writel(drvdata,
 					entry->mask, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 
 			ret = dcc_sram_writel(drvdata,
 					entry->write_val, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 			addr = 0;
 			break;
 		}
@@ -329,7 +373,8 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 
 			if (loop_start) {
 				loop = (sram_offset - loop_off) / 4;
-				loop |= (loop_cnt << 13) & BM(13, 27);
+				loop |= (loop_cnt << drvdata->loopoff) &
+					BM(drvdata->loopoff, 27);
 				loop |= DCC_LOOP_DESCRIPTOR;
 				total_len += (total_len - loop_len) * loop_cnt;
 
@@ -364,7 +409,6 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 				/* write new offset = 1 to continue
 				 * processing the list
 				 */
-				link |= ((0x1 << 8) & BM(8, 14));
 				ret = dcc_sram_writel(drvdata,
 						link, sram_offset);
 				if (ret)
@@ -394,18 +438,18 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 			ret = dcc_sram_writel(drvdata, addr, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 
 			ret = dcc_sram_writel(drvdata, link, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 
 			ret = dcc_sram_writel(drvdata,
 				entry->write_val, sram_offset);
 			if (ret)
 				goto overstep;
-			sram_offset += 4;
+				sram_offset += 4;
 			addr = 0x00;
 			link = 0;
 			break;
@@ -532,7 +576,7 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 	sram_offset += 4;
 
 	/* Update ram_cfg and check if the data will overstep */
-	if (drvdata->data_sink == DCC_DATA_SINK_SRAM &&
+	if (drvdata->data_sink[curr_list] == DCC_DATA_SINK_SRAM &&
 	    drvdata->func_type[curr_list] == DCC_FUNC_TYPE_CAPTURE) {
 		drvdata->ram_cfg = (sram_offset + total_len) / 4;
 
@@ -552,8 +596,8 @@ static int __dcc_ll_cfg(struct dcc_drvdata *drvdata, int curr_list)
 overstep:
 	ret = -EINVAL;
 	dcc_sram_memset(drvdata->dev, drvdata->ram_base, 0, drvdata->ram_size);
-	dev_err(drvdata->dev, "DCC SRAM oversteps, 0x%x (0x%x)\n",
-		sram_offset, drvdata->ram_size);
+	dev_err(drvdata->dev, "list: %d, DCC SRAM oversteps, 0x%x (0x%x)\n",
+		curr_list, sram_offset, drvdata->ram_size);
 err:
 	return ret;
 }
@@ -587,18 +631,88 @@ static int dcc_valid_list(struct dcc_drvdata *drvdata, int curr_list)
 		return -EINVAL;
 
 	if (drvdata->enable[curr_list]) {
-		dev_err(drvdata->dev, "DCC is already enabled\n");
+		dev_err(drvdata->dev, "List %d is already enabled\n",
+				curr_list);
 		return -EINVAL;
 	}
 
 	lock_reg = dcc_readl(drvdata, DCC_LL_LOCK(curr_list));
 	if (lock_reg & 0x1) {
-		dev_err(drvdata->dev, "DCC is already enabled\n");
+		dev_err(drvdata->dev, "List %d is already locked\n",
+				curr_list);
 		return -EINVAL;
 	}
 
 	dev_err(drvdata->dev, "DCC list passed %d\n", curr_list);
 	return 0;
+}
+
+static bool is_dcc_enabled(struct dcc_drvdata *drvdata)
+{
+	bool dcc_enable = false;
+	int list;
+
+	for (list = 0; list < DCC_MAX_LINK_LIST; list++) {
+		if (drvdata->enable[list]) {
+			dcc_enable = true;
+			break;
+		}
+	}
+
+	return dcc_enable;
+}
+
+static void __dcc_config_reset(struct dcc_drvdata *drvdata)
+{
+	struct dcc_config_entry *entry, *temp;
+	int curr_list;
+
+	for (curr_list = 0; curr_list < drvdata->nr_link_list; curr_list++) {
+
+		list_for_each_entry_safe(entry, temp,
+					 &drvdata->cfg_head[curr_list], list) {
+			list_del(&entry->list);
+			devm_kfree(drvdata->dev, entry);
+			drvdata->nr_config[curr_list]--;
+		}
+	}
+	drvdata->ram_start = 0;
+	drvdata->ram_cfg = 0;
+}
+
+static void dcc_config_reset(struct dcc_drvdata *drvdata)
+{
+	mutex_lock(&drvdata->mutex);
+	__dcc_config_reset(drvdata);
+	mutex_unlock(&drvdata->mutex);
+}
+
+static void __dcc_disable(struct dcc_drvdata *drvdata)
+{
+	int curr_list;
+
+	if (!dcc_ready(drvdata))
+		dev_err(drvdata->dev, "DCC is not ready Disabling DCC...\n");
+
+	for (curr_list = 0; curr_list < drvdata->nr_link_list; curr_list++) {
+		if (!drvdata->enable[curr_list])
+			continue;
+		dcc_writel(drvdata, 0, DCC_LL_CFG(curr_list));
+		dcc_writel(drvdata, 0, DCC_LL_BASE(curr_list));
+		dcc_writel(drvdata, 0, DCC_FD_BASE(curr_list));
+		dcc_writel(drvdata, 0, DCC_LL_LOCK(curr_list));
+		drvdata->enable[curr_list] = false;
+	}
+	dcc_sram_memset(drvdata->dev, drvdata->ram_base, 0, drvdata->ram_size);
+	drvdata->ram_cfg = 0;
+	drvdata->ram_start = 0;
+}
+
+static void dcc_disable(struct dcc_drvdata *drvdata)
+{
+	mutex_lock(&drvdata->mutex);
+	__dcc_disable(drvdata);
+	mutex_unlock(&drvdata->mutex);
 }
 
 static int dcc_enable(struct dcc_drvdata *drvdata)
@@ -609,10 +723,12 @@ static int dcc_enable(struct dcc_drvdata *drvdata)
 
 	mutex_lock(&drvdata->mutex);
 
-	dcc_sram_memset(drvdata->dev, drvdata->ram_base, 0xDE,
+	if (!is_dcc_enabled(drvdata)) {
+		dcc_sram_memset(drvdata->dev, drvdata->ram_base, 0xDE,
 			drvdata->ram_size);
+	}
 
-	for (list = 0; list < DCC_MAX_LINK_LIST; list++) {
+	for (list = 0; list < drvdata->nr_link_list; list++) {
 
 		if (dcc_valid_list(drvdata, list))
 			continue;
@@ -624,7 +740,11 @@ static int dcc_enable(struct dcc_drvdata *drvdata)
 		ram_cfg_base = drvdata->ram_cfg;
 		ret = __dcc_ll_cfg(drvdata, list);
 		if (ret) {
-			dev_info(drvdata->dev, "DCC ram programming failed\n");
+			dcc_writel(drvdata, 0, DCC_LL_LOCK(list));
+			dev_err(drvdata->dev, "DCC ram programming failed\n"
+					"Disable all links and reset all config\n");
+			__dcc_disable(drvdata);
+			__dcc_config_reset(drvdata);
 			goto err;
 		}
 
@@ -632,24 +752,19 @@ static int dcc_enable(struct dcc_drvdata *drvdata)
 		dcc_writel(drvdata, ram_cfg_base +
 			   drvdata->ram_offset/4, DCC_LL_BASE(list));
 		dcc_writel(drvdata, drvdata->ram_start +
-			   drvdata->ram_offset/4, DCC_FD_BASE(list));
+				drvdata->ram_offset/4, DCC_FD_BASE(list));
 		dcc_writel(drvdata, 0xFFF, DCC_LL_TIMEOUT(list));
 
-		/* 4. Configure trigger, data sink and function type */
-		dcc_writel(drvdata, BIT(9) | ((drvdata->cti_trig << 8) |
-			   (drvdata->data_sink << 4) |
-			   (drvdata->func_type[list])), DCC_LL_CFG(list));
-
-		/* 5. Clears interrupt status register */
+		/* 4. Clears interrupt status register */
 		dcc_writel(drvdata, 0, DCC_LL_INT_ENABLE(list));
 		dcc_writel(drvdata, (BIT(0) | BIT(1) | BIT(2)),
 			   DCC_LL_INT_STATUS(list));
 
-		dev_info(drvdata->dev, "All values written to enable");
+		dev_info(drvdata->dev, "All values written to enable.\n");
 		/* Make sure all config is written in sram */
 		mb();
 
-		drvdata->enable[list] = 1;
+		drvdata->enable[list] = true;
 
 		if (drvdata->func_type[list] == DCC_FUNC_TYPE_CRC) {
 			__dcc_first_crc(drvdata);
@@ -659,6 +774,11 @@ static int dcc_enable(struct dcc_drvdata *drvdata)
 				dcc_writel(drvdata, BIT(1),
 					   DCC_LL_INT_ENABLE(list));
 		}
+
+		/* 5. Configure trigger */
+		dcc_writel(drvdata, BIT(9) | ((drvdata->cti_trig[list] << 8) |
+			   (drvdata->data_sink[list] << 4) |
+			   (drvdata->func_type[list])), DCC_LL_CFG(list));
 	}
 
 err:
@@ -666,43 +786,49 @@ err:
 	return ret;
 }
 
-static void dcc_disable(struct dcc_drvdata *drvdata)
+static ssize_t curr_list_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
 {
-	int curr_list;
+	int ret;
+	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 
 	mutex_lock(&drvdata->mutex);
-
-	if (!dcc_ready(drvdata))
-		dev_err(drvdata->dev, "DCC is not ready Disabling DCC...\n");
-
-	for (curr_list = 0; curr_list < DCC_MAX_LINK_LIST; curr_list++) {
-		if (!drvdata->enable[curr_list])
-			continue;
-
-		dcc_writel(drvdata, 0, DCC_LL_LOCK(curr_list));
-		drvdata->enable[curr_list] = 0;
+	if (drvdata->curr_list == DCC_INVALID_LINK_LIST) {
+		dev_err(dev, "curr_list is not set.\n");
+		ret = -EINVAL;
+		goto err;
 	}
-	drvdata->ram_cfg = 0;
-	drvdata->ram_start = 0;
 
+	ret = scnprintf(buf, PAGE_SIZE, "%d\n",	drvdata->curr_list);
+err:
 	mutex_unlock(&drvdata->mutex);
+	return ret;
 }
 
-static ssize_t dcc_curr_list(struct device *dev,
+static ssize_t curr_list_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t size)
 {
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 	unsigned long val;
 	uint32_t lock_reg;
+	bool dcc_enable = false;
 
 	if (kstrtoul(buf, 16, &val))
 		return -EINVAL;
 
-	if (val >= DCC_MAX_LINK_LIST)
+	if (val >= drvdata->nr_link_list)
 		return -EINVAL;
 
 	mutex_lock(&drvdata->mutex);
+
+	dcc_enable = is_dcc_enabled(drvdata);
+	if (drvdata->curr_list != DCC_INVALID_LINK_LIST	&& dcc_enable) {
+		dev_err(drvdata->dev, "DCC is enabled, please disable it first.\n");
+		mutex_unlock(&drvdata->mutex);
+		return -EINVAL;
+	}
+
 	lock_reg = dcc_readl(drvdata, DCC_LL_LOCK(val));
 	if (lock_reg & 0x1) {
 		dev_err(drvdata->dev, "DCC linked list is already configured\n");
@@ -714,24 +840,23 @@ static ssize_t dcc_curr_list(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(curr_list, 0200,
-		   NULL, dcc_curr_list);
+static DEVICE_ATTR_RW(curr_list);
 
-static ssize_t dcc_show_func_type(struct device *dev,
+static ssize_t func_type_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 	ssize_t len = 0;
 	unsigned int i;
 
-	for (i = 0; i < DCC_MAX_LINK_LIST; i++)
+	for (i = 0; i < drvdata->nr_link_list; i++)
 		len += scnprintf(buf + len, PAGE_SIZE - len, "%u :%s\n",
 				 i, str_dcc_func_type[drvdata->func_type[i]]);
 
 	return len;
 }
 
-static ssize_t dcc_store_func_type(struct device *dev,
+static ssize_t func_type_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t size)
 {
@@ -741,11 +866,11 @@ static ssize_t dcc_store_func_type(struct device *dev,
 
 	if (strlen(buf) >= 10)
 		return -EINVAL;
-	if (sscanf(buf, "%s", str) != 1)
+	if (sscanf(buf, "%8s", str) != 1)
 		return -EINVAL;
 
 	mutex_lock(&drvdata->mutex);
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev,
 			"Select link list to program using curr_list\n");
 		ret = -EINVAL;
@@ -773,19 +898,23 @@ out:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(func_type, 0644,
-		   dcc_show_func_type, dcc_store_func_type);
+static DEVICE_ATTR_RW(func_type);
 
-static ssize_t dcc_show_data_sink(struct device *dev,
+static ssize_t data_sink_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
+	ssize_t len = 0;
+	unsigned int i;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n",
-			 str_dcc_data_sink[drvdata->data_sink]);
+	for (i = 0; i < drvdata->nr_link_list; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len, "%u :%s\n",
+				 i, str_dcc_data_sink[drvdata->data_sink[i]]);
+
+	return len;
 }
 
-static ssize_t dcc_store_data_sink(struct device *dev,
+static ssize_t data_sink_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t size)
 {
@@ -795,19 +924,26 @@ static ssize_t dcc_store_data_sink(struct device *dev,
 
 	if (strlen(buf) >= 10)
 		return -EINVAL;
-	if (sscanf(buf, "%s", str) != 1)
+	if (sscanf(buf, "%8s", str) != 1)
 		return -EINVAL;
 
 	mutex_lock(&drvdata->mutex);
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
+		dev_err(dev,
+			"Select link list to program using curr_list\n");
+		ret = -EINVAL;
+		goto out;
+	}
+
 	if (drvdata->enable[drvdata->curr_list]) {
 		ret = -EBUSY;
 		goto out;
 	}
 
 	if (!strcmp(str, str_dcc_data_sink[DCC_DATA_SINK_SRAM]))
-		drvdata->data_sink = DCC_DATA_SINK_SRAM;
+		drvdata->data_sink[drvdata->curr_list] = DCC_DATA_SINK_SRAM;
 	else if (!strcmp(str, str_dcc_data_sink[DCC_DATA_SINK_ATB]))
-		drvdata->data_sink = DCC_DATA_SINK_ATB;
+		drvdata->data_sink[drvdata->curr_list] = DCC_DATA_SINK_ATB;
 	else {
 		ret = -EINVAL;
 		goto out;
@@ -818,10 +954,9 @@ out:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(data_sink, 0644,
-		   dcc_show_data_sink, dcc_store_data_sink);
+static DEVICE_ATTR_RW(data_sink);
 
-static ssize_t dcc_store_trigger(struct device *dev,
+static ssize_t trigger_store(struct device *dev,
 				 struct device_attribute *attr,
 				 const char *buf, size_t size)
 {
@@ -840,29 +975,32 @@ static ssize_t dcc_store_trigger(struct device *dev,
 
 	return ret;
 }
-static DEVICE_ATTR(trigger, 0200, NULL, dcc_store_trigger);
+static DEVICE_ATTR_WO(trigger);
 
-static ssize_t dcc_show_enable(struct device *dev,
+static ssize_t enable_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
 	int ret;
+	bool dcc_enable = false;
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 
 	mutex_lock(&drvdata->mutex);
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
 	}
 
+	dcc_enable = is_dcc_enabled(drvdata);
+
 	ret = scnprintf(buf, PAGE_SIZE, "%u\n",
-			 (unsigned int)drvdata->enable[drvdata->curr_list]);
+			 (unsigned int)dcc_enable);
 err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
 
-static ssize_t dcc_store_enable(struct device *dev,
+static ssize_t enable_store(struct device *dev,
 				struct device_attribute *attr,
 				const char *buf, size_t size)
 {
@@ -884,10 +1022,9 @@ static ssize_t dcc_store_enable(struct device *dev,
 	return ret;
 
 }
-static DEVICE_ATTR(enable, 0644, dcc_show_enable,
-		   dcc_store_enable);
+static DEVICE_ATTR_RW(enable);
 
-static ssize_t dcc_show_config(struct device *dev,
+static ssize_t config_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
@@ -898,7 +1035,7 @@ static ssize_t dcc_show_config(struct device *dev,
 	buf[0] = '\0';
 
 	mutex_lock(&drvdata->mutex);
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		count = -EINVAL;
 		goto err;
@@ -954,7 +1091,7 @@ static int dcc_config_add(struct dcc_drvdata *drvdata, unsigned int addr,
 
 	mutex_lock(&drvdata->mutex);
 
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(drvdata->dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
@@ -973,7 +1110,8 @@ static int dcc_config_add(struct dcc_drvdata *drvdata, unsigned int addr,
 		pentry = list_last_entry(&drvdata->cfg_head[drvdata->curr_list],
 					 struct dcc_config_entry, list);
 
-		if (addr >= (pentry->base + pentry->offset) &&
+		if (pentry->desc_type == DCC_ADDR_TYPE &&
+		    addr >= (pentry->base + pentry->offset) &&
 		    addr <= (pentry->base + pentry->offset + MAX_DCC_OFFSET)) {
 
 			/* Re-use base address from last entry */
@@ -1041,7 +1179,7 @@ err:
 	return ret;
 }
 
-static ssize_t dcc_store_config(struct device *dev,
+static ssize_t config_store(struct device *dev,
 				struct device_attribute *attr,
 				const char *buf, size_t size)
 {
@@ -1063,12 +1201,6 @@ static ssize_t dcc_store_config(struct device *dev,
 		apb_bus = 1;
 	}
 
-
-	if (base == 0) {
-		dev_err(drvdata->dev, "DCC: Invalid  Address\n");
-		return -EINVAL;
-	}
-
 	ret = dcc_config_add(drvdata, base, len, apb_bus);
 	if (ret)
 		return ret;
@@ -1076,31 +1208,9 @@ static ssize_t dcc_store_config(struct device *dev,
 	return size;
 
 }
-static DEVICE_ATTR(config, 0644, dcc_show_config,
-		   dcc_store_config);
+static DEVICE_ATTR_RW(config);
 
-static void dcc_config_reset(struct dcc_drvdata *drvdata)
-{
-	struct dcc_config_entry *entry, *temp;
-	int curr_list;
-
-	mutex_lock(&drvdata->mutex);
-
-	for (curr_list = 0; curr_list < DCC_MAX_LINK_LIST; curr_list++) {
-
-		list_for_each_entry_safe(entry, temp,
-					 &drvdata->cfg_head[curr_list], list) {
-			list_del(&entry->list);
-			devm_kfree(drvdata->dev, entry);
-			drvdata->nr_config[curr_list]--;
-		}
-	}
-	drvdata->ram_start = 0;
-	drvdata->ram_cfg = 0;
-	mutex_unlock(&drvdata->mutex);
-}
-
-static ssize_t dcc_store_config_reset(struct device *dev,
+static ssize_t config_reset_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t size)
 {
@@ -1115,16 +1225,16 @@ static ssize_t dcc_store_config_reset(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(config_reset, 0200, NULL, dcc_store_config_reset);
+static DEVICE_ATTR_WO(config_reset);
 
-static ssize_t dcc_show_crc_error(struct device *dev,
+static ssize_t crc_error_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
 	int ret;
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 
 	mutex_lock(&drvdata->mutex);
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
@@ -1142,9 +1252,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(crc_error, 0444, dcc_show_crc_error, NULL);
+static DEVICE_ATTR_RO(crc_error);
 
-static ssize_t dcc_show_ready(struct device *dev,
+static ssize_t ready_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
 	int ret;
@@ -1152,7 +1262,7 @@ static ssize_t dcc_show_ready(struct device *dev,
 
 	mutex_lock(&drvdata->mutex);
 
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
@@ -1169,9 +1279,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(ready, 0444, dcc_show_ready, NULL);
+static DEVICE_ATTR_RO(ready);
 
-static ssize_t dcc_show_interrupt_disable(struct device *dev,
+static ssize_t interrupt_disable_show(struct device *dev,
 					  struct device_attribute *attr,
 					  char *buf)
 {
@@ -1181,7 +1291,7 @@ static ssize_t dcc_show_interrupt_disable(struct device *dev,
 			 (unsigned int)drvdata->interrupt_disable);
 }
 
-static ssize_t dcc_store_interrupt_disable(struct device *dev,
+static ssize_t interrupt_disable_store(struct device *dev,
 					   struct device_attribute *attr,
 					   const char *buf, size_t size)
 {
@@ -1196,8 +1306,7 @@ static ssize_t dcc_store_interrupt_disable(struct device *dev,
 	mutex_unlock(&drvdata->mutex);
 	return size;
 }
-static DEVICE_ATTR(interrupt_disable, 0644,
-		   dcc_show_interrupt_disable, dcc_store_interrupt_disable);
+static DEVICE_ATTR_RW(interrupt_disable);
 
 static int dcc_add_loop(struct dcc_drvdata *drvdata, unsigned long loop_cnt)
 {
@@ -1216,7 +1325,7 @@ static int dcc_add_loop(struct dcc_drvdata *drvdata, unsigned long loop_cnt)
 	return 0;
 }
 
-static ssize_t dcc_store_loop(struct device *dev,
+static ssize_t loop_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t size)
 {
@@ -1231,7 +1340,7 @@ static ssize_t dcc_store_loop(struct device *dev,
 		goto err;
 	}
 
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
@@ -1247,29 +1356,18 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(loop, 0200, NULL, dcc_store_loop);
+static DEVICE_ATTR_WO(loop);
 
-static ssize_t dcc_rd_mod_wr(struct device *dev,
-				    struct device_attribute *attr,
-				    const char *buf, size_t size)
+static int dcc_rd_mod_wr_add(struct dcc_drvdata *drvdata, unsigned int mask,
+			  unsigned int val)
 {
-	int ret = size;
-	int nval;
-	unsigned int mask, val;
-	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
+	int ret = 0;
 	struct dcc_config_entry *entry;
 
 	mutex_lock(&drvdata->mutex);
 
-	nval = sscanf(buf, "%x %x", &mask, &val);
-
-	if (nval <= 1 || nval > 2) {
-		ret = -EINVAL;
-		goto err;
-	}
-
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
-		dev_err(dev, "Select link list to program using curr_list\n");
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
+		dev_err(drvdata->dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
 	}
@@ -1296,7 +1394,29 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(rd_mod_wr, 0200, NULL, dcc_rd_mod_wr);
+
+static ssize_t rd_mod_wr_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t size)
+{
+	int ret;
+	int nval;
+	unsigned int mask, val;
+	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
+
+	nval = sscanf(buf, "%x %x", &mask, &val);
+
+	if (nval <= 1 || nval > 2)
+		return -EINVAL;
+
+	ret = dcc_rd_mod_wr_add(drvdata, mask, val);
+	if (ret)
+		return ret;
+
+	return size;
+
+}
+static DEVICE_ATTR_WO(rd_mod_wr);
 
 static int dcc_add_write(struct dcc_drvdata *drvdata, unsigned int addr,
 			 unsigned int write_val, int apb_bus)
@@ -1320,7 +1440,7 @@ static int dcc_add_write(struct dcc_drvdata *drvdata, unsigned int addr,
 	return 0;
 }
 
-static ssize_t dcc_write(struct device *dev,
+static ssize_t config_write_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t size)
 {
@@ -1339,7 +1459,7 @@ static ssize_t dcc_write(struct device *dev,
 		goto err;
 	}
 
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto err;
@@ -1358,17 +1478,18 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(config_write, 0200, NULL, dcc_write);
+static DEVICE_ATTR_WO(config_write);
 
-static ssize_t dcc_show_cti_trig(struct device *dev,
+static ssize_t cti_trig_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
 	struct dcc_drvdata *drvdata = dev_get_drvdata(dev);
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", drvdata->cti_trig);
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			drvdata->cti_trig[drvdata->curr_list]);
 }
 
-static ssize_t dcc_store_cti_trig(struct device *dev,
+static ssize_t cti_trig_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t size)
 {
@@ -1381,7 +1502,7 @@ static ssize_t dcc_store_cti_trig(struct device *dev,
 
 	mutex_lock(&drvdata->mutex);
 
-	if (drvdata->curr_list >= DCC_MAX_LINK_LIST) {
+	if (drvdata->curr_list >= drvdata->nr_link_list) {
 		dev_err(dev, "Select link list to program using curr_list\n");
 		ret = -EINVAL;
 		goto out;
@@ -1393,15 +1514,16 @@ static ssize_t dcc_store_cti_trig(struct device *dev,
 	}
 
 	if (val)
-		drvdata->cti_trig = 1;
+		drvdata->cti_trig[drvdata->curr_list] = 1;
 	else
-		drvdata->cti_trig = 0;
+		drvdata->cti_trig[drvdata->curr_list] = 0;
+
+	ret = size;
 out:
 	mutex_unlock(&drvdata->mutex);
 	return ret;
 }
-static DEVICE_ATTR(cti_trig, 0644,
-		   dcc_show_cti_trig, dcc_store_cti_trig);
+static DEVICE_ATTR_RW(cti_trig);
 
 static const struct device_attribute *dcc_attrs[] = {
 	&dev_attr_func_type,
@@ -1452,6 +1574,7 @@ static ssize_t dcc_sram_read(struct file *file, char __user *data,
 {
 	unsigned char *buf;
 	struct dcc_drvdata *drvdata = file->private_data;
+	int ret;
 
 	/* EOF check */
 	if (drvdata->ram_size <= *ppos)
@@ -1465,7 +1588,13 @@ static ssize_t dcc_sram_read(struct file *file, char __user *data,
 	if (!buf)
 		return -ENOMEM;
 
-	memcpy_fromio(buf, (drvdata->ram_base + *ppos), len);
+	ret = dcc_sram_memcpy(buf, (drvdata->ram_base + *ppos), len);
+	if (ret) {
+		dev_err(drvdata->dev,
+			"Target address or size not aligned with 4 bytes\n");
+		kfree(buf);
+		return ret;
+	}
 
 	if (copy_to_user(data, buf, len)) {
 		dev_err(drvdata->dev,
@@ -1565,24 +1694,40 @@ static void dcc_sram_dev_exit(struct dcc_drvdata *drvdata)
 	dcc_sram_dev_deregister(drvdata);
 }
 
-static void dcc_configure_list(struct dcc_drvdata *drvdata,
-			       struct device_node *np)
+static int dcc_dt_parse(struct dcc_drvdata *drvdata, struct device_node *np)
 {
-	int ret, i;
+	int i, ret = -1;
 	const __be32 *prop;
 	uint32_t len, entry, val1, val2, apb_bus;
 	uint32_t curr_link_list;
+	const char *data_sink;
 
 	ret = of_property_read_u32(np, "qcom,curr-link-list",
-				   &curr_link_list);
+				&curr_link_list);
 	if (ret)
-		return;
+		return ret;
 
-	if (curr_link_list >= DCC_MAX_LINK_LIST) {
-		dev_err(drvdata->dev, "List configuration failed");
-		return;
+	if (curr_link_list >= drvdata->nr_link_list) {
+		dev_err(drvdata->dev, "List configuration failed.\n");
+		return ret;
 	}
 	drvdata->curr_list = curr_link_list;
+
+	drvdata->data_sink[curr_link_list] = DCC_DATA_SINK_SRAM;
+	ret = of_property_read_string(np, "qcom,data-sink",
+					&data_sink);
+	if (!ret) {
+		for (i = 0; i < ARRAY_SIZE(str_dcc_data_sink); i++)
+			if (!strcmp(data_sink, str_dcc_data_sink[i])) {
+				drvdata->data_sink[curr_link_list] = i;
+				break;
+			}
+
+		if (i == ARRAY_SIZE(str_dcc_data_sink)) {
+			dev_err(drvdata->dev, "Unknown sink type for DCC Using '%s' as data sink\n",
+			str_dcc_data_sink[drvdata->data_sink[curr_link_list]]);
+		}
+	}
 
 	prop = of_get_property(np, "qcom,link-list", &len);
 	if (prop) {
@@ -1597,11 +1742,15 @@ static void dcc_configure_list(struct dcc_drvdata *drvdata,
 			switch (entry) {
 			case DCC_READ:
 				ret = dcc_config_add(drvdata, val1,
-						     val2, apb_bus);
+							val2, apb_bus);
+				break;
+			case DCC_READ_WRITE:
+				ret = dcc_rd_mod_wr_add(drvdata, val1,
+							val2);
 				break;
 			case DCC_WRITE:
 				ret = dcc_add_write(drvdata, val1,
-						    val2, apb_bus);
+							val2, apb_bus);
 				break;
 			case DCC_LOOP:
 				ret = dcc_add_loop(drvdata, val1);
@@ -1617,10 +1766,30 @@ static void dcc_configure_list(struct dcc_drvdata *drvdata,
 				break;
 			}
 		}
-
-		if (!ret)
-			dcc_enable(drvdata);
 	}
+	return ret;
+}
+
+static void dcc_configure_list(struct dcc_drvdata *drvdata,
+			       struct device_node *np)
+{
+	int ret = -1;
+	struct device_node *link_node = NULL;
+
+	for_each_available_child_of_node(np, link_node) {
+		ret = dcc_dt_parse(drvdata, link_node);
+		if (ret) {
+			dev_err(drvdata->dev,
+				"DCC link list config failed err:%d\n", ret);
+			break;
+		}
+	}
+
+	if (ret == -1)
+		ret = dcc_dt_parse(drvdata, np);
+
+	if (!ret)
+		dcc_enable(drvdata);
 }
 
 static int dcc_probe(struct platform_device *pdev)
@@ -1629,7 +1798,7 @@ static int dcc_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct dcc_drvdata *drvdata;
 	struct resource *res;
-	const char *data_sink;
+	struct md_region md_entry;
 
 	drvdata = devm_kzalloc(dev, sizeof(*drvdata), GFP_KERNEL);
 	if (!drvdata)
@@ -1662,30 +1831,57 @@ static int dcc_probe(struct platform_device *pdev)
 	if (ret)
 		return -EINVAL;
 
-	mutex_init(&drvdata->mutex);
+	if ((dcc_readl(drvdata, DCC_HW_INFO) & 0x3F) == 0x3F) {
+		drvdata->memory_map2 = true;
+		drvdata->nr_link_list = dcc_readl(drvdata, DCC_LL_NUM_INFO);
+		if (drvdata->nr_link_list == 0)
+			return  -EINVAL;
+	} else {
+		drvdata->memory_map2 = false;
+		drvdata->nr_link_list = DCC_MAX_LINK_LIST;
+	}
 
-	for (i = 0; i < DCC_MAX_LINK_LIST; i++) {
+	if ((dcc_readl(drvdata, DCC_HW_INFO) & BIT(6)) == BIT(6))
+		drvdata->loopoff = DCC_FIX_LOOP_OFFSET;
+	else
+		drvdata->loopoff = get_bitmask_order((drvdata->ram_size +
+				drvdata->ram_offset) / 4 - 1);
+	mutex_init(&drvdata->mutex);
+	drvdata->data_sink = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(enum dcc_data_sink), GFP_KERNEL);
+	if (!drvdata->data_sink)
+		return -ENOMEM;
+	drvdata->func_type = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(enum dcc_func_type), GFP_KERNEL);
+	if (!drvdata->func_type)
+		return -ENOMEM;
+	drvdata->enable = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(bool), GFP_KERNEL);
+	if (!drvdata->enable)
+		return -ENOMEM;
+	drvdata->configured = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(bool), GFP_KERNEL);
+	if (!drvdata->configured)
+		return -ENOMEM;
+	drvdata->nr_config = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(uint32_t), GFP_KERNEL);
+	if (!drvdata->nr_config)
+		return -ENOMEM;
+	drvdata->cti_trig = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(uint8_t), GFP_KERNEL);
+	if (!drvdata->cti_trig)
+		return -ENOMEM;
+	drvdata->cfg_head = devm_kzalloc(dev, drvdata->nr_link_list *
+			sizeof(struct list_head), GFP_KERNEL);
+	if (!drvdata->cfg_head)
+		return -ENOMEM;
+
+	for (i = 0; i < drvdata->nr_link_list; i++) {
 		INIT_LIST_HEAD(&drvdata->cfg_head[i]);
 		drvdata->nr_config[i] = 0;
 	}
 
 	dcc_sram_memset(drvdata->dev, drvdata->ram_base, 0, drvdata->ram_size);
-
-	drvdata->data_sink = DCC_DATA_SINK_SRAM;
-	ret = of_property_read_string(pdev->dev.of_node, "qcom,data-sink",
-				      &data_sink);
-	if (!ret) {
-		for (i = 0; i < ARRAY_SIZE(str_dcc_data_sink); i++)
-			if (!strcmp(data_sink, str_dcc_data_sink[i])) {
-				drvdata->data_sink = i;
-				break;
-			}
-
-		if (i == ARRAY_SIZE(str_dcc_data_sink)) {
-			dev_err(dev, "Unknown sink type for DCC Using '%s' as data sink\n",
-				str_dcc_data_sink[drvdata->data_sink]);
-		}
-	}
 
 	drvdata->curr_list = DCC_INVALID_LINK_LIST;
 
@@ -1698,6 +1894,14 @@ static int dcc_probe(struct platform_device *pdev)
 		goto err;
 
 	dcc_configure_list(drvdata, pdev->dev.of_node);
+
+	/* Add dcc info to minidump table */
+	strlcpy(md_entry.name, "KDCCDATA", sizeof(md_entry.name));
+	md_entry.virt_addr = (uintptr_t)drvdata->ram_base;
+	md_entry.phys_addr = res->start;
+	md_entry.size = drvdata->ram_size;
+	if (msm_minidump_add_region(&md_entry))
+		dev_err(drvdata->dev, "Failed to add DCC data in Minidump\n");
 
 	return 0;
 err:
@@ -1725,7 +1929,6 @@ static struct platform_driver dcc_driver = {
 	.remove         = dcc_remove,
 	.driver         = {
 		.name   = "msm-dcc",
-		.owner	= THIS_MODULE,
 		.of_match_table	= msm_dcc_match,
 	},
 };

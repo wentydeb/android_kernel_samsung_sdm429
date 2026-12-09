@@ -1,8 +1,14 @@
-/* Copyright (c) 2010-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2010-2019,2021 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
  * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
  */
 
 #include <linux/module.h>
@@ -12,6 +18,7 @@
 #include <linux/usb/ulpi.h>
 #include <linux/gpio.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/sched/clock.h>
 
 #include "ci13xxx_udc.c"
 
@@ -42,7 +49,7 @@ static void ci13xxx_msm_suspend(void)
 {
 	struct device *dev = _udc->gadget.dev.parent;
 
-	dev_dbg(dev, "ci13xxx_msm_suspend\n");
+	dev_dbg(dev, "%s\n", __func__);
 
 	if (_udc_ctxt.wake_irq && !_udc_ctxt.wake_irq_state) {
 		enable_irq_wake(_udc_ctxt.wake_irq);
@@ -55,7 +62,7 @@ static void ci13xxx_msm_resume(void)
 {
 	struct device *dev = _udc->gadget.dev.parent;
 
-	dev_dbg(dev, "ci13xxx_msm_resume\n");
+	dev_dbg(dev, "%s\n", __func__);
 
 	if (_udc_ctxt.wake_irq && _udc_ctxt.wake_irq_state) {
 		disable_irq_wake(_udc_ctxt.wake_irq);
@@ -276,7 +283,7 @@ static int ci13xxx_msm_install_wake_gpio(struct platform_device *pdev,
 	int ret;
 	struct pinctrl_state *set_state;
 
-	dev_dbg(&pdev->dev, "ci13xxx_msm_install_wake_gpio\n");
+	dev_dbg(&pdev->dev, "%s\n", __func__);
 
 	_udc_ctxt.wake_gpio = res->start;
 	if (_udc_ctxt.ci13xxx_pinctrl) {
@@ -328,7 +335,7 @@ static void ci13xxx_msm_uninstall_wake_gpio(struct platform_device *pdev)
 {
 	struct pinctrl_state *set_state;
 
-	dev_dbg(&pdev->dev, "ci13xxx_msm_uninstall_wake_gpio\n");
+	dev_dbg(&pdev->dev, "%s\n", __func__);
 
 	if (_udc_ctxt.wake_gpio) {
 		gpio_free(_udc_ctxt.wake_gpio);
@@ -346,7 +353,7 @@ static void ci13xxx_msm_uninstall_wake_gpio(struct platform_device *pdev)
 	}
 }
 
-static void enable_usb_irq_timer_func(unsigned long data);
+static void enable_usb_irq_timer_func(struct timer_list *t);
 static int ci13xxx_msm_probe(struct platform_device *pdev)
 {
 	struct resource *res;
@@ -354,7 +361,7 @@ static int ci13xxx_msm_probe(struct platform_device *pdev)
 	struct ci13xxx_platform_data *pdata = pdev->dev.platform_data;
 	bool is_l1_supported = false;
 
-	dev_dbg(&pdev->dev, "ci13xxx_msm_probe\n");
+	dev_dbg(&pdev->dev, "%s\n", __func__);
 
 	if (pdata) {
 		/* Acceptable values for nz_itc are: 0,1,2,4,8,16,32,64 */
@@ -409,7 +416,7 @@ static int ci13xxx_msm_probe(struct platform_device *pdev)
 	_udc_ctxt.ci13xxx_pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR(_udc_ctxt.ci13xxx_pinctrl)) {
 		if (of_property_read_bool(pdev->dev.of_node, "pinctrl-names")) {
-			dev_err(&pdev->dev, "Error encountered while getting pinctrl");
+			dev_err(&pdev->dev, "Error encountered while getting pinctrl\n");
 			ret = PTR_ERR(_udc_ctxt.ci13xxx_pinctrl);
 			goto udc_remove;
 		}
@@ -431,8 +438,7 @@ static int ci13xxx_msm_probe(struct platform_device *pdev)
 		goto gpio_uninstall;
 	}
 
-	setup_timer(&_udc_ctxt.irq_enable_timer, enable_usb_irq_timer_func,
-							(unsigned long)NULL);
+	timer_setup(&_udc_ctxt.irq_enable_timer, enable_usb_irq_timer_func, 0);
 
 	pm_runtime_no_callbacks(&pdev->dev);
 	pm_runtime_set_active(&pdev->dev);
@@ -518,7 +524,7 @@ void msm_usb_irq_disable(bool disable)
 	spin_unlock_irqrestore(udc->lock, flags);
 }
 
-static void enable_usb_irq_timer_func(unsigned long data)
+static void enable_usb_irq_timer_func(struct timer_list *t)
 {
 	pr_debug("enabling interrupt from timer\n");
 	msm_usb_irq_disable(false);

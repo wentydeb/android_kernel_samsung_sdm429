@@ -1,4 +1,5 @@
-/* Copyright (c) 2012-2016, 2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2012-2016, 2018, 2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -232,7 +233,7 @@ static unsigned long msm_vpe_queue_buffer_info(struct vpe_device *vpe_dev,
 		vpe_dev->domain_num, 0, SZ_4K, 0,
 		&buff->map_info.phy_addr,
 		&buff->map_info.len, 0, 0)) {
-		pr_err("%s: cannot map address", __func__);
+		pr_err("%s: cannot map address\n", __func__);
 		goto err_detachment;
 	}
 
@@ -380,8 +381,8 @@ static int32_t msm_vpe_create_buff_queue(struct vpe_device *vpe_dev,
 {
 	struct msm_vpe_buff_queue_info_t *buff_queue;
 
-	buff_queue = kzalloc(
-		sizeof(struct msm_vpe_buff_queue_info_t) * num_buffq,
+	buff_queue = kcalloc(
+		sizeof(struct msm_vpe_buff_queue_info_t), num_buffq,
 		GFP_KERNEL);
 	if (!buff_queue) {
 		pr_err("Buff queue allocation failure\n");
@@ -1059,7 +1060,7 @@ static int vpe_update_scale_coef(struct vpe_device *vpe_dev, uint32_t *p)
 	offset = *p;
 
 	if (offset > VPE_SCALE_COEFF_MAX_N-VPE_SCALE_COEFF_NUM) {
-		pr_err("%s: invalid offset %d passed in", __func__, offset);
+		pr_err("%s: invalid offset %d passed in\n", __func__, offset);
 		return -EINVAL;
 	}
 
@@ -1255,7 +1256,7 @@ static long msm_vpe_subdev_ioctl(struct v4l2_subdev *sd,
 
 		VPE_DBG("VIDIOC_MSM_VPE_TRANSACTION_SETUP\n");
 		if (sizeof(*cfg) != ioctl_ptr->len) {
-			pr_err("%s: size mismatch cmd=%d, len=%zu, expected=%zu",
+			pr_err("%s: size mismatch cmd=%d, len=%zu, expected=%zu\n",
 				__func__, cmd, ioctl_ptr->len,
 				sizeof(*cfg));
 			rc = -EINVAL;
@@ -1326,7 +1327,7 @@ static long msm_vpe_subdev_ioctl(struct v4l2_subdev *sd,
 		k_stream_buff_info.num_buffs = u_stream_buff_info->num_buffs;
 		k_stream_buff_info.identity = u_stream_buff_info->identity;
 		k_stream_buff_info.buffer_info =
-			kzalloc(k_stream_buff_info.num_buffs *
+			kcalloc(k_stream_buff_info.num_buffs,
 			sizeof(struct msm_vpe_buffer_info_t), GFP_KERNEL);
 		if (!k_stream_buff_info.buffer_info) {
 			pr_err("%s:%d: malloc error\n", __func__, __LINE__);
@@ -1527,8 +1528,8 @@ static int vpe_probe(struct platform_device *pdev)
 	if (!vpe_dev)
 		return -ENOMEM;
 
-	vpe_dev->vpe_clk = kzalloc(sizeof(struct clk *) *
-				ARRAY_SIZE(vpe_clk_info), GFP_KERNEL);
+	vpe_dev->vpe_clk = kcalloc(ARRAY_SIZE(vpe_clk_info),
+				sizeof(struct clk *), GFP_KERNEL);
 	if (!vpe_dev->vpe_clk) {
 		rc = -ENOMEM;
 		goto err_free_vpe_dev;
@@ -1671,7 +1672,6 @@ static struct platform_driver vpe_driver = {
 	.remove = vpe_device_remove,
 	.driver = {
 		.name = MSM_VPE_DRV_NAME,
-		.owner = THIS_MODULE,
 	},
 };
 

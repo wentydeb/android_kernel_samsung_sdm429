@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2012-2019, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -310,6 +311,8 @@ static int __pil_q6v5_reset(struct pil_desc *pil)
 	val = readl_relaxed(drv->reg_base + QDSP6SS_PWR_CTL);
 	val |= QDSS_BHS_ON | QDSS_LDO_BYP;
 	writel_relaxed(val, drv->reg_base + QDSP6SS_PWR_CTL);
+
+	/* Ensure physical memory access is done*/
 	mb();
 	udelay(1);
 
@@ -457,6 +460,8 @@ static int __pil_q6v55_reset(struct pil_desc *pil)
 	val = readl_relaxed(drv->reg_base + QDSP6SS_PWR_CTL);
 	val |= QDSP6v55_BHS_ON;
 	writel_relaxed(val, drv->reg_base + QDSP6SS_PWR_CTL);
+
+	/* Ensure physical memory access is done*/
 	mb();
 	udelay(1);
 

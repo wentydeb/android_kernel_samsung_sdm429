@@ -1,25 +1,12 @@
-/* Copyright (c) 2002,2007-2018,2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2002,2007-2020, The Linux Foundation. All rights reserved.
  */
 
-#include <linux/slab.h>
-#include <linux/msm_kgsl.h>
-#include <linux/sched.h>
 #include <linux/debugfs.h>
 
-#include "kgsl.h"
-#include "kgsl_sharedmem.h"
 #include "adreno.h"
+#include "adreno_iommu.h"
 #include "adreno_trace.h"
 
 static void wait_callback(struct kgsl_device *device,
@@ -75,13 +62,13 @@ void adreno_drawctxt_dump(struct kgsl_device *device,
 	 * deadlock. To prevent this use spin_trylock_bh.
 	 */
 	if (!spin_trylock_bh(&drawctxt->lock)) {
-		dev_err(device->dev, "  context[%d]: could not get lock\n",
+		dev_err(device->dev, "  context[%u]: could not get lock\n",
 			context->id);
 		return;
 	}
 
 	dev_err(device->dev,
-		"  context[%d]: queue=%d, submit=%d, start=%d, retire=%d\n",
+		"  context[%u]: queue=%u, submit=%u, start=%u, retire=%u\n",
 		context->id, queue, drawctxt->submitted_timestamp,
 		start, retire);
 
@@ -91,7 +78,7 @@ void adreno_drawctxt_dump(struct kgsl_device *device,
 
 		if (test_bit(ADRENO_CONTEXT_FENCE_LOG, &context->priv)) {
 			dev_err(device->dev,
-				"  possible deadlock. Context %d might be blocked for itself\n",
+				"  possible deadlock. Context %u might be blocked for itself\n",
 				context->id);
 			goto stats;
 		}
@@ -104,7 +91,7 @@ void adreno_drawctxt_dump(struct kgsl_device *device,
 
 			if (kgsl_drawobj_events_pending(syncobj)) {
 				dev_err(device->dev,
-					"  context[%d] (ts=%d) Active sync points:\n",
+					"  context[%u] (ts=%u) Active sync points:\n",
 					context->id, drawobj->timestamp);
 
 				kgsl_dump_syncpoints(device, syncobj);
@@ -128,10 +115,10 @@ stats:
 		msecs = drawctxt->submit_retire_ticks[index] * 10;
 		usecs = do_div(msecs, 192);
 		usecs = do_div(msecs, 1000);
-		pos += snprintf(buf + pos, sizeof(buf) - pos, "%d.%0d ",
+		pos += scnprintf(buf + pos, sizeof(buf) - pos, "%u.%0u ",
 			(unsigned int)msecs, usecs);
 	}
-	dev_err(device->dev, "  context[%d]: submit times: %s\n",
+	dev_err(device->dev, "  context[%u]: submit times: %s\n",
 		context->id, buf);
 
 	spin_unlock_bh(&drawctxt->lock);
@@ -372,7 +359,7 @@ adreno_drawctxt_create(struct kgsl_device_private *dev_priv,
 	/* We no longer support legacy context switching */
 	if ((local & KGSL_CONTEXT_PREAMBLE) == 0 ||
 		(local & KGSL_CONTEXT_NO_GMEM_ALLOC) == 0) {
-		KGSL_DEV_ERR_ONCE(device,
+		dev_err_once(device->dev,
 			"legacy context switch not supported\n");
 		return ERR_PTR(-EINVAL);
 	}
@@ -380,7 +367,7 @@ adreno_drawctxt_create(struct kgsl_device_private *dev_priv,
 	/* Make sure that our target can support secure contexts if requested */
 	if (!kgsl_mmu_is_secured(&dev_priv->device->mmu) &&
 			(local & KGSL_CONTEXT_SECURE)) {
-		KGSL_DEV_ERR_ONCE(device, "Secure context not supported\n");
+		dev_err_once(device->dev, "Secure context not supported\n");
 		return ERR_PTR(-EOPNOTSUPP);
 	}
 
@@ -535,8 +522,8 @@ void adreno_drawctxt_detach(struct kgsl_context *context)
 	 * -EAGAIN error.
 	 */
 	if (ret && ret != -EAGAIN) {
-		KGSL_DRV_ERR(device,
-				"Wait for global ctx=%d ts=%d type=%d error=%d\n",
+		dev_err(device->dev,
+				"Wait for global ctx=%u ts=%u type=%d error=%d\n",
 				drawctxt->base.id, drawctxt->internal_timestamp,
 				drawctxt->type, ret);
 
@@ -599,15 +586,13 @@ static void _drawctxt_switch_wait_callback(struct kgsl_device *device,
  * @adreno_dev - The 3D device that owns the context
  * @rb: The ringubffer pointer on which the current context is being changed
  * @drawctxt - the 3D context to switch to
- * @flags: Control flags for the switch
  *
  * Switch the current draw context in given RB
  */
 
 int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 				struct adreno_ringbuffer *rb,
-				struct adreno_context *drawctxt,
-				unsigned int flags)
+				struct adreno_context *drawctxt)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct kgsl_pagetable *new_pt;
@@ -630,6 +615,8 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 	if (drawctxt != NULL && kgsl_context_detached(&drawctxt->base))
 		return -ENOENT;
 
+	trace_adreno_drawctxt_switch(rb, drawctxt);
+
 	/* Get a refcount to the new instance */
 	if (drawctxt) {
 		if (!_kgsl_context_get(&drawctxt->base))
@@ -640,9 +627,10 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 		 /* No context - set the default pagetable and thats it. */
 		new_pt = device->mmu.defaultpagetable;
 	}
-	ret = adreno_ringbuffer_set_pt_ctx(rb, new_pt, drawctxt, flags);
+
+	ret = adreno_iommu_set_pt_ctx(rb, new_pt, drawctxt);
 	if (ret)
-		goto err;
+		return ret;
 
 	if (rb->drawctxt_active) {
 		/* Wait for the timestamp to expire */
@@ -653,13 +641,6 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 		}
 	}
 
-	trace_adreno_drawctxt_switch(rb, drawctxt);
-
 	rb->drawctxt_active = drawctxt;
-
 	return 0;
-err:
-	if (drawctxt)
-		kgsl_context_put(&drawctxt->base);
-	return ret;
 }

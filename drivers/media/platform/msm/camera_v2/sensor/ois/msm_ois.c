@@ -1,4 +1,5 @@
-/* Copyright (c) 2014-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2014-2018, 2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -10,7 +11,7 @@
  * GNU General Public License for more details.
  */
 
-#define pr_fmt(fmt) "%s:%d " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "%s:%d\n"fmt, __func__, __LINE__
 
 #include <linux/module.h>
 #include <linux/firmware.h>
@@ -218,8 +219,9 @@ static int32_t msm_ois_write_settings(struct msm_ois_ctrl_t *o_ctrl,
 				reg_setting->reg_data[3] = (uint8_t)
 					(settings[i].reg_data & 0x000000FF);
 				reg_setting->reg_data_size = 4;
-				rc = o_ctrl->i2c_client.i2c_func_tbl->
-					i2c_write_seq(&o_ctrl->i2c_client,
+				rc = o_ctrl->i2c_client
+					.i2c_func_tbl->i2c_write_seq(
+					&o_ctrl->i2c_client,
 					reg_setting->reg_addr,
 					reg_setting->reg_data,
 					reg_setting->reg_data_size);
@@ -352,8 +354,8 @@ static int32_t msm_ois_power_down(struct msm_ois_ctrl_t *o_ctrl)
 			gpio++) {
 			if (o_ctrl->gconf &&
 				o_ctrl->gconf->gpio_num_info &&
-				o_ctrl->gconf->
-					gpio_num_info->valid[gpio] == 1) {
+				o_ctrl->gconf->gpio_num_info->valid[gpio] ==
+				1) {
 				gpio_set_value_cansleep(
 					o_ctrl->gconf->gpio_num_info
 						->gpio_num[gpio],
@@ -362,10 +364,10 @@ static int32_t msm_ois_power_down(struct msm_ois_ctrl_t *o_ctrl)
 				if (o_ctrl->cam_pinctrl_status) {
 					rc = pinctrl_select_state(
 						o_ctrl->pinctrl_info.pinctrl,
-						o_ctrl->pinctrl_info.
-							gpio_state_suspend);
+						o_ctrl->pinctrl_info
+							.gpio_state_suspend);
 					if (rc < 0)
-						pr_err("ERR:%s:%d cannot set pin to suspend state: %d",
+						pr_err("ERR:%s:%d cannot set pin to suspend state: %d\n",
 							__func__, __LINE__, rc);
 					devm_pinctrl_put(
 						o_ctrl->pinctrl_info.pinctrl);
@@ -528,7 +530,7 @@ static int32_t msm_ois_config(struct msm_ois_ctrl_t *o_ctrl,
 			memcpy(&conf_array,
 				(void *)cdata->cfg.settings,
 				sizeof(struct msm_camera_i2c_seq_reg_setting));
-		} else
+		}
 #endif
 		if (copy_from_user(&conf_array,
 			(void __user *)cdata->cfg.settings,
@@ -563,9 +565,8 @@ static int32_t msm_ois_config(struct msm_ois_ctrl_t *o_ctrl,
 		}
 
 		conf_array.reg_setting = reg_setting;
-		rc = o_ctrl->i2c_client.i2c_func_tbl->
-			i2c_write_seq_table(&o_ctrl->i2c_client,
-			&conf_array);
+		rc = o_ctrl->i2c_client.i2c_func_tbl->i2c_write_seq_table(
+			&o_ctrl->i2c_client, &conf_array);
 		kfree(reg_setting);
 		break;
 	}
@@ -657,7 +658,8 @@ static struct msm_camera_i2c_fn_t msm_sensor_qup_func_tbl = {
 };
 
 static int msm_ois_close(struct v4l2_subdev *sd,
-	struct v4l2_subdev_fh *fh) {
+	struct v4l2_subdev_fh *fh)
+{
 	int rc = 0;
 	struct msm_ois_ctrl_t *o_ctrl =  v4l2_get_subdevdata(sd);
 
@@ -748,7 +750,7 @@ static int32_t msm_ois_power_up(struct msm_ois_ctrl_t *o_ctrl)
 					o_ctrl->pinctrl_info.pinctrl,
 					o_ctrl->pinctrl_info.gpio_state_active);
 				if (rc < 0)
-					pr_err("ERR:%s:%d cannot set pin to active state: %d",
+					pr_err("ERR:%s:%d cannot set pin to active state: %d\n",
 						__func__, __LINE__, rc);
 			}
 
@@ -785,7 +787,7 @@ static int32_t msm_ois_i2c_probe(struct i2c_client *client,
 	CDBG("Enter\n");
 
 	if (client == NULL) {
-		pr_err("msm_ois_i2c_probe: client is null\n");
+		pr_err("%s : client is null\n", __func__);
 		return -EINVAL;
 	}
 
@@ -834,7 +836,7 @@ static int32_t msm_ois_i2c_probe(struct i2c_client *client,
 	ois_ctrl_t->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x2;
 	msm_sd_register(&ois_ctrl_t->msm_sd);
 	ois_ctrl_t->ois_state = OIS_DISABLE_STATE;
-	pr_info("msm_ois_i2c_probe: succeeded\n");
+	pr_info("%s : succeeded\n", __func__);
 	CDBG("Exit\n");
 
 probe_failure:
@@ -882,15 +884,14 @@ static long msm_ois_subdev_do_ioctl(
 			ois_data.cfg.set_info.ois_params.i2c_data_type =
 				u32->cfg.set_info.ois_params.i2c_data_type;
 			ois_data.cfg.set_info.ois_params.settings =
-				compat_ptr(u32->cfg.set_info.ois_params.
-				settings);
+				compat_ptr(u32->cfg.set_info.ois_params
+					.settings);
 			parg = &ois_data;
 			break;
 		case CFG_OIS_I2C_WRITE_SEQ_TABLE:
 			if (copy_from_user(&settings32,
-				(void __user *)compat_ptr(u32->cfg.settings),
-				sizeof(
-				struct msm_camera_i2c_seq_reg_setting32))) {
+			(void __user *)compat_ptr(u32->cfg.settings),
+			sizeof(struct msm_camera_i2c_seq_reg_setting32))) {
 				pr_err("copy_from_user failed\n");
 				return -EFAULT;
 			}
@@ -899,20 +900,11 @@ static long msm_ois_subdev_do_ioctl(
 			settings.delay = settings32.delay;
 			settings.size = settings32.size;
 
-			settings.reg_setting =
-				kzalloc(
-				sizeof(struct msm_camera_i2c_seq_reg_array),
-				GFP_KERNEL);
-			if (!settings.reg_setting)
-				return -ENOMEM;
-			if (copy_from_user(settings.reg_setting,
-				(void __user *)
+			settings.reg_setting = memdup_user((void __user *)
 				compat_ptr(settings32.reg_setting),
-				sizeof(struct msm_camera_i2c_seq_reg_array))) {
-				pr_err("%s:%d failed\n", __func__, __LINE__);
-				return -EFAULT;
-			}
-
+				sizeof(struct msm_camera_i2c_seq_reg_array));
+			if (IS_ERR(settings.reg_setting))
+				return PTR_ERR(settings.reg_setting);
 			ois_data.cfg.settings = &settings;
 			parg = &ois_data;
 			break;
@@ -922,7 +914,8 @@ static long msm_ois_subdev_do_ioctl(
 		}
 		break;
 	case VIDIOC_MSM_OIS_CFG:
-		pr_err("%s: invalid cmd 0x%x received\n", __func__, cmd);
+		pr_err("%s: invalid cmd 0x%x received\n", __func__,
+				cmd);
 		return -EINVAL;
 	}
 	rc = msm_ois_subdev_ioctl(sd, cmd, parg);
@@ -1048,6 +1041,7 @@ static int32_t msm_ois_platform_probe(struct platform_device *pdev)
 	return rc;
 release_memory:
 	kfree(msm_ois_t->oboard_info);
+	kfree(msm_ois_t->gconf);
 	kfree(msm_ois_t);
 	return rc;
 }
@@ -1065,7 +1059,6 @@ static struct i2c_driver msm_ois_i2c_driver = {
 	.remove = __exit_p(msm_ois_i2c_remove),
 	.driver = {
 		.name = "qcom,ois",
-		.owner = THIS_MODULE,
 		.of_match_table = msm_ois_i2c_dt_match,
 	},
 };
@@ -1081,7 +1074,6 @@ static struct platform_driver msm_ois_platform_driver = {
 	.probe = msm_ois_platform_probe,
 	.driver = {
 		.name = "qcom,ois",
-		.owner = THIS_MODULE,
 		.of_match_table = msm_ois_dt_match,
 	},
 };

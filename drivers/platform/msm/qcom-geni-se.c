@@ -1,18 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2017-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+ * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  */
 
-#include <asm/dma-iommu.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/ipc_logging.h>
@@ -27,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/qcom-geni-se.h>
 #include <linux/spinlock.h>
+#include <linux/pinctrl/consumer.h>
 
 #define GENI_SE_IOMMU_VA_START	(0x40000000)
 #define GENI_SE_IOMMU_VA_SIZE	(0xC0000000)
@@ -78,14 +69,15 @@ struct bus_vectors {
  * @bus_bw_set_noc:	Clock plan for DDR path.
  * @cur_bus_bw_idx:	Current index within the bus clock plan.
  * @cur_bus_bw_idx_noc:	Current index within the DDR path clock plan.
- * @num_clk_levels:	Number of valid clock levels in clk_perf_tbl.
- * @clk_perf_tbl:	Table of clock frequency input to Serial Engine clock.
  * @log_ctx:		Logging context to hold the debug information.
  * @vectors:		Structure to store Master End and Slave End IDs for
 			QUPv3 clock and DDR path bus BW request.
  * @num_paths:		Two paths. QUPv3 clock and DDR paths.
  * @num_usecases:	One usecase to vote for both QUPv3 clock and DDR paths.
  * @pdata:		To register our client handle with the ICB driver.
+ * @update:		Usecase index for icb voting.
+ * @vote_for_bw:	To check if we have to vote for BW or BCM threashold
+			in ab/ib ICB voting.
  */
 struct geni_se_device {
 	struct device *dev;
@@ -113,17 +105,14 @@ struct geni_se_device {
 	unsigned long *bus_bw_set_noc;
 	int cur_bus_bw_idx;
 	int cur_bus_bw_idx_noc;
-	unsigned int num_clk_levels;
-	unsigned long *clk_perf_tbl;
 	void *log_ctx;
 	struct bus_vectors *vectors;
 	int num_paths;
 	int num_usecases;
 	struct msm_bus_scale_pdata *pdata;
+	int update;
+	bool vote_for_bw;
 };
-
-/* Offset of QUPV3 Hardware Version Register */
-#define QUPV3_HW_VER (0x4)
 
 #define HW_VER_MAJOR_MASK GENMASK(31, 28)
 #define HW_VER_MAJOR_SHFT 28
@@ -200,10 +189,10 @@ int get_se_proto(void __iomem *base)
 EXPORT_SYMBOL(get_se_proto);
 
 /**
- * get_se_m_fw() - Read the Firmware ver for the Main seqeuncer engine
+ * get_se_m_fw() - Read the Firmware ver for the Main sequencer engine
  * @base:	Base address of the serial engine's register block.
  *
- * Return:	Firmware version for the Main seqeuncer engine
+ * Return:	Firmware version for the Main sequencer engine
  */
 int get_se_m_fw(void __iomem *base)
 {
@@ -216,10 +205,10 @@ int get_se_m_fw(void __iomem *base)
 EXPORT_SYMBOL(get_se_m_fw);
 
 /**
- * get_se_s_fw() - Read the Firmware ver for the Secondry seqeuncer engine
+ * get_se_s_fw() - Read the Firmware ver for the Secondry sequencer engine
  * @base:	Base address of the serial engine's register block.
  *
- * Return:	Firmware version for the Secondry seqeuncer engine
+ * Return:	Firmware version for the Secondry sequencer engine
  */
 int get_se_s_fw(void __iomem *base)
 {
@@ -332,10 +321,6 @@ static int geni_se_select_fifo_mode(void __iomem *base)
 	geni_write_reg(0xFFFFFFFF, base, SE_DMA_RX_IRQ_CLR);
 	geni_write_reg(0xFFFFFFFF, base, SE_IRQ_EN);
 
-	/* Clearing registers before reading */
-	geni_write_reg(0x00000000, base, SE_GENI_M_IRQ_EN);
-	geni_write_reg(0x00000000, base, SE_GENI_S_IRQ_EN);
-
 	common_geni_m_irq_en = geni_read_reg(base, SE_GENI_M_IRQ_EN);
 	common_geni_s_irq_en = geni_read_reg(base, SE_GENI_S_IRQ_EN);
 	geni_dma_mode = geni_read_reg(base, SE_GENI_DMA_MODE_EN);
@@ -345,17 +330,24 @@ static int geni_se_select_fifo_mode(void __iomem *base)
 			M_RX_FIFO_WATERMARK_EN | M_RX_FIFO_LAST_EN);
 		common_geni_s_irq_en |= S_CMD_DONE_EN;
 	}
+
+	if (proto == I3C)
+		common_geni_m_irq_en |=  (M_GP_SYNC_IRQ_0_EN | M_SEC_IRQ_EN);
+
 	geni_dma_mode &= ~GENI_DMA_MODE_EN;
 
 	geni_write_reg(common_geni_m_irq_en, base, SE_GENI_M_IRQ_EN);
 	geni_write_reg(common_geni_s_irq_en, base, SE_GENI_S_IRQ_EN);
 	geni_write_reg(geni_dma_mode, base, SE_GENI_DMA_MODE_EN);
+
 	return 0;
 }
 
 static int geni_se_select_dma_mode(void __iomem *base)
 {
+	int proto = get_se_proto(base);
 	unsigned int geni_dma_mode = 0;
+	unsigned int common_geni_m_irq_en;
 
 	geni_write_reg(0, base, SE_GSI_EVENT_EN);
 	geni_write_reg(0xFFFFFFFF, base, SE_GENI_M_IRQ_CLEAR);
@@ -363,9 +355,16 @@ static int geni_se_select_dma_mode(void __iomem *base)
 	geni_write_reg(0xFFFFFFFF, base, SE_DMA_TX_IRQ_CLR);
 	geni_write_reg(0xFFFFFFFF, base, SE_DMA_RX_IRQ_CLR);
 	geni_write_reg(0xFFFFFFFF, base, SE_IRQ_EN);
-	geni_write_reg(0x00000000, base, SE_GENI_M_IRQ_EN);
-	geni_write_reg(0x00000000, base, SE_GENI_S_IRQ_EN);
 
+	common_geni_m_irq_en = geni_read_reg(base, SE_GENI_M_IRQ_EN);
+	if (proto != UART) {
+		common_geni_m_irq_en &=
+			~(M_TX_FIFO_WATERMARK_EN | M_RX_FIFO_WATERMARK_EN);
+		if (proto != I3C)
+			common_geni_m_irq_en &= ~M_CMD_DONE_EN;
+	}
+
+	geni_write_reg(common_geni_m_irq_en, base, SE_GENI_M_IRQ_EN);
 	geni_dma_mode = geni_read_reg(base, SE_GENI_DMA_MODE_EN);
 	geni_dma_mode |= GENI_DMA_MODE_EN;
 	geni_write_reg(geni_dma_mode, base, SE_GENI_DMA_MODE_EN);
@@ -482,6 +481,14 @@ EXPORT_SYMBOL(geni_setup_s_cmd);
  */
 void geni_cancel_m_cmd(void __iomem *base)
 {
+	unsigned int common_geni_m_irq_en;
+	int proto = get_se_proto(base);
+
+	if (proto != UART && proto != I3C) {
+		common_geni_m_irq_en = geni_read_reg(base, SE_GENI_M_IRQ_EN);
+		common_geni_m_irq_en &= ~M_CMD_DONE_EN;
+		geni_write_reg(common_geni_m_irq_en, base, SE_GENI_M_IRQ_EN);
+	}
 	geni_write_reg(M_GENI_CMD_CANCEL, base, SE_GENI_M_CMD_CTRL_REG);
 }
 EXPORT_SYMBOL(geni_cancel_m_cmd);
@@ -714,11 +721,14 @@ static int geni_se_rmv_ab_ib(struct geni_se_device *geni_se_dev,
 	bool bus_bw_update = false;
 	bool bus_bw_update_noc = false;
 	int ret = 0;
+	int new_update;
 
 	if (unlikely(list_empty(&rsc->ab_list) || list_empty(&rsc->ib_list)))
 		return -EINVAL;
 
 	mutex_lock(&geni_se_dev->geni_dev_lock);
+
+	new_update = geni_se_dev->update ? 0 : 1;
 	list_del_init(&rsc->ab_list);
 	geni_se_dev->cur_ab -= rsc->ab;
 
@@ -733,10 +743,12 @@ static int geni_se_rmv_ab_ib(struct geni_se_device *geni_se_dev,
 	bus_bw_update = geni_se_check_bus_bw(geni_se_dev);
 
 	if (geni_se_dev->num_paths == 2) {
-		geni_se_dev->pdata->usecase[1].vectors[0].ab  =
-			CONV_TO_BW(geni_se_dev->cur_ab);
-		geni_se_dev->pdata->usecase[1].vectors[0].ib  =
-			CONV_TO_BW(geni_se_dev->cur_ib);
+		geni_se_dev->pdata->usecase[new_update].vectors[0].ab  =
+			geni_se_dev->vote_for_bw ?
+			CONV_TO_BW(geni_se_dev->cur_ab) : geni_se_dev->cur_ab;
+		geni_se_dev->pdata->usecase[new_update].vectors[0].ib  =
+			geni_se_dev->vote_for_bw ?
+			CONV_TO_BW(geni_se_dev->cur_ib) : geni_se_dev->cur_ib;
 	}
 
 	if (bus_bw_update && geni_se_dev->num_paths != 2)
@@ -767,14 +779,16 @@ static int geni_se_rmv_ab_ib(struct geni_se_device *geni_se_dev,
 
 		bus_bw_update_noc = geni_se_check_bus_bw_noc(geni_se_dev);
 
-			geni_se_dev->pdata->usecase[1].vectors[1].ab  =
+		geni_se_dev->pdata->usecase[new_update].vectors[1].ab  =
 				geni_se_dev->cur_ab_noc;
-			geni_se_dev->pdata->usecase[1].vectors[1].ib  =
+		geni_se_dev->pdata->usecase[new_update].vectors[1].ib  =
 				geni_se_dev->cur_ib_noc;
 
-		if (bus_bw_update_noc || bus_bw_update)
+		if (bus_bw_update_noc || bus_bw_update) {
+			geni_se_dev->update = new_update;
 			ret = msm_bus_scale_client_update_request
-						(geni_se_dev->bus_bw_noc, 1);
+					(geni_se_dev->bus_bw_noc, new_update);
+		}
 		GENI_SE_DBG(geni_se_dev->log_ctx, false, NULL,
 			"%s: %s: cur_ab_ib_noc(%lu:%lu) req_ab_ib_noc(%lu:%lu) %d\n",
 			__func__, dev_name(rsc->ctrl_dev),
@@ -801,8 +815,7 @@ int se_geni_clks_off(struct se_geni_rsc *rsc)
 		return -EINVAL;
 
 	geni_se_dev = dev_get_drvdata(rsc->wrapper_dev);
-	if (unlikely(!geni_se_dev || !(geni_se_dev->bus_bw ||
-					geni_se_dev->bus_bw_noc)))
+	if (unlikely(!geni_se_dev))
 		return -ENODEV;
 
 	clk_disable_unprepare(rsc->se_clk);
@@ -834,9 +847,7 @@ int se_geni_resources_off(struct se_geni_rsc *rsc)
 		return -EINVAL;
 
 	geni_se_dev = dev_get_drvdata(rsc->wrapper_dev);
-	if (unlikely(!geni_se_dev ||
-			!(geni_se_dev->bus_bw ||
-					geni_se_dev->bus_bw_noc)))
+	if (unlikely(!geni_se_dev))
 		return -ENODEV;
 
 	ret = se_geni_clks_off(rsc);
@@ -860,9 +871,11 @@ static int geni_se_add_ab_ib(struct geni_se_device *geni_se_dev,
 	bool bus_bw_update = false;
 	bool bus_bw_update_noc = false;
 	int ret = 0;
+	int new_update;
 
 	mutex_lock(&geni_se_dev->geni_dev_lock);
 
+	new_update = geni_se_dev->update ? 0 : 1;
 	list_add(&rsc->ab_list, &geni_se_dev->ab_list_head);
 	geni_se_dev->cur_ab += rsc->ab;
 
@@ -880,10 +893,12 @@ static int geni_se_add_ab_ib(struct geni_se_device *geni_se_dev,
 	bus_bw_update = geni_se_check_bus_bw(geni_se_dev);
 
 	if (geni_se_dev->num_paths == 2) {
-		geni_se_dev->pdata->usecase[1].vectors[0].ab  =
-			CONV_TO_BW(geni_se_dev->cur_ab);
-		geni_se_dev->pdata->usecase[1].vectors[0].ib  =
-			CONV_TO_BW(geni_se_dev->cur_ib);
+		geni_se_dev->pdata->usecase[new_update].vectors[0].ab  =
+			geni_se_dev->vote_for_bw ?
+			CONV_TO_BW(geni_se_dev->cur_ab) : geni_se_dev->cur_ab;
+		geni_se_dev->pdata->usecase[new_update].vectors[0].ib  =
+			geni_se_dev->vote_for_bw ?
+			CONV_TO_BW(geni_se_dev->cur_ib) : geni_se_dev->cur_ib;
 	}
 
 	if (bus_bw_update && geni_se_dev->num_paths != 2)
@@ -916,13 +931,15 @@ static int geni_se_add_ab_ib(struct geni_se_device *geni_se_dev,
 
 		bus_bw_update_noc = geni_se_check_bus_bw_noc(geni_se_dev);
 
-			geni_se_dev->pdata->usecase[1].vectors[1].ab  =
+		geni_se_dev->pdata->usecase[new_update].vectors[1].ab  =
 				geni_se_dev->cur_ab_noc;
-			geni_se_dev->pdata->usecase[1].vectors[1].ib  =
+		geni_se_dev->pdata->usecase[new_update].vectors[1].ib  =
 				geni_se_dev->cur_ib_noc;
-		if (bus_bw_update_noc || bus_bw_update)
+		if (bus_bw_update_noc || bus_bw_update) {
+			geni_se_dev->update = new_update;
 			ret = msm_bus_scale_client_update_request
-						(geni_se_dev->bus_bw_noc, 1);
+					(geni_se_dev->bus_bw_noc, new_update);
+		}
 		GENI_SE_DBG(geni_se_dev->log_ctx, false, NULL,
 			"%s: %s: cur_ab_ib_noc(%lu:%lu) req_ab_ib_noc(%lu:%lu) %d\n",
 			__func__, dev_name(rsc->ctrl_dev),
@@ -1030,8 +1047,9 @@ EXPORT_SYMBOL(se_geni_resources_on);
 int geni_se_resources_init(struct se_geni_rsc *rsc,
 			   unsigned long ab, unsigned long ib)
 {
-	int ret = 0;
 	struct geni_se_device *geni_se_dev;
+	int ret = 0;
+	const char *mode = NULL;
 
 	if (unlikely(!rsc || !rsc->wrapper_dev))
 		return -EINVAL;
@@ -1052,7 +1070,8 @@ int geni_se_resources_init(struct se_geni_rsc *rsc,
 			}
 		}
 
-		rsc->ab = ab;
+		/* To reduce the higher ab values from individual drivers */
+		rsc->ab = ab/2;
 		rsc->ib = ab;
 		rsc->ab_noc = 0;
 		rsc->ib_noc = ib;
@@ -1078,10 +1097,18 @@ int geni_se_resources_init(struct se_geni_rsc *rsc,
 
 	INIT_LIST_HEAD(&rsc->ab_list);
 	INIT_LIST_HEAD(&rsc->ib_list);
-	ret = geni_se_iommu_map_and_attach(geni_se_dev);
-	if (ret)
-		GENI_SE_ERR(geni_se_dev->log_ctx, false, NULL,
-			"%s: Error %d iommu_map_and_attach\n", __func__, ret);
+
+	ret = of_property_read_string(geni_se_dev->dev->of_node,
+					"qcom,iommu-dma", &mode);
+
+	if ((ret == 0) && (strcmp(mode, "disabled") == 0)) {
+		ret = geni_se_iommu_map_and_attach(geni_se_dev);
+		if (ret)
+			GENI_SE_ERR(geni_se_dev->log_ctx, false, NULL,
+				"%s: Error %d iommu_map_and_attach\n",
+					 __func__, ret);
+	}
+
 	return ret;
 }
 EXPORT_SYMBOL(geni_se_resources_init);
@@ -1115,31 +1142,31 @@ int geni_se_clk_tbl_get(struct se_geni_rsc *rsc, unsigned long **tbl)
 	mutex_lock(&geni_se_dev->geni_dev_lock);
 	*tbl = NULL;
 
-	if (geni_se_dev->clk_perf_tbl) {
-		*tbl = geni_se_dev->clk_perf_tbl;
-		ret = geni_se_dev->num_clk_levels;
+	if (rsc->clk_perf_tbl) {
+		*tbl = rsc->clk_perf_tbl;
+		ret = rsc->num_clk_levels;
 		goto exit_se_clk_tbl_get;
 	}
 
-	geni_se_dev->clk_perf_tbl = kzalloc(sizeof(*geni_se_dev->clk_perf_tbl) *
+	rsc->clk_perf_tbl = kzalloc(sizeof(*rsc->clk_perf_tbl) *
 						MAX_CLK_PERF_LEVEL, GFP_KERNEL);
-	if (!geni_se_dev->clk_perf_tbl) {
+	if (!rsc->clk_perf_tbl) {
 		ret = -ENOMEM;
 		goto exit_se_clk_tbl_get;
 	}
 
 	for (i = 0; i < MAX_CLK_PERF_LEVEL; i++) {
-		geni_se_dev->clk_perf_tbl[i] = clk_round_rate(rsc->se_clk,
+		rsc->clk_perf_tbl[i] = clk_round_rate(rsc->se_clk,
 								prev_freq + 1);
-		if (geni_se_dev->clk_perf_tbl[i] == prev_freq) {
-			geni_se_dev->clk_perf_tbl[i] = 0;
+		if (rsc->clk_perf_tbl[i] == prev_freq) {
+			rsc->clk_perf_tbl[i] = 0;
 			break;
 		}
-		prev_freq = geni_se_dev->clk_perf_tbl[i];
+		prev_freq = rsc->clk_perf_tbl[i];
 	}
-	geni_se_dev->num_clk_levels = i;
-	*tbl = geni_se_dev->clk_perf_tbl;
-	ret = geni_se_dev->num_clk_levels;
+	rsc->num_clk_levels = i;
+	*tbl = rsc->clk_perf_tbl;
+	ret = rsc->num_clk_levels;
 exit_se_clk_tbl_get:
 	mutex_unlock(&geni_se_dev->geni_dev_lock);
 	return ret;
@@ -1241,6 +1268,35 @@ int geni_se_tx_dma_prep(struct device *wrapper_dev, void __iomem *base,
 EXPORT_SYMBOL(geni_se_tx_dma_prep);
 
 /**
+ * geni_se_rx_dma_start() - Prepare the Serial Engine registers for RX DMA
+				transfers.
+ * @base:		Base address of the SE register block.
+ * @rx_len:		Length of the RX buffer.
+ * @rx_dma:		Pointer to store the mapped DMA address.
+ *
+ * This function is used to prepare the Serial Engine registers for DMA RX.
+ *
+ * Return:	None.
+ */
+void geni_se_rx_dma_start(void __iomem *base, int rx_len, dma_addr_t *rx_dma)
+{
+
+	if (!*rx_dma || !base || !rx_len)
+		return;
+
+	geni_write_reg(7, base, SE_DMA_RX_IRQ_EN_SET);
+	geni_write_reg(GENI_SE_DMA_PTR_L(*rx_dma), base, SE_DMA_RX_PTR_L);
+	geni_write_reg(GENI_SE_DMA_PTR_H(*rx_dma), base, SE_DMA_RX_PTR_H);
+	/* RX does not have EOT bit */
+	geni_write_reg(0, base, SE_DMA_RX_ATTR);
+
+	/* Ensure that above register writes went through */
+	mb();
+	geni_write_reg(rx_len, base, SE_DMA_RX_LEN);
+}
+EXPORT_SYMBOL(geni_se_rx_dma_start);
+
+/**
  * geni_se_rx_dma_prep() - Prepare the Serial Engine for RX DMA transfer
  * @wrapper_dev:	QUPv3 Wrapper Device to which the RX buffer is mapped.
  * @base:		Base address of the SE register block.
@@ -1265,12 +1321,8 @@ int geni_se_rx_dma_prep(struct device *wrapper_dev, void __iomem *base,
 	if (ret)
 		return ret;
 
-	geni_write_reg(7, base, SE_DMA_RX_IRQ_EN_SET);
-	geni_write_reg(GENI_SE_DMA_PTR_L(*rx_dma), base, SE_DMA_RX_PTR_L);
-	geni_write_reg(GENI_SE_DMA_PTR_H(*rx_dma), base, SE_DMA_RX_PTR_H);
-	/* RX does not have EOT bit */
-	geni_write_reg(0, base, SE_DMA_RX_ATTR);
-	geni_write_reg(rx_len, base, SE_DMA_RX_LEN);
+	geni_se_rx_dma_start(base, rx_len, rx_dma);
+
 	return 0;
 }
 EXPORT_SYMBOL(geni_se_rx_dma_prep);
@@ -1341,56 +1393,6 @@ EXPORT_SYMBOL(geni_se_qupv3_hw_version);
 
 static int geni_se_iommu_map_and_attach(struct geni_se_device *geni_se_dev)
 {
-	dma_addr_t va_start = GENI_SE_IOMMU_VA_START;
-	size_t va_size = GENI_SE_IOMMU_VA_SIZE;
-	int bypass = 1;
-	struct device *cb_dev = geni_se_dev->cb_dev;
-
-	/*Don't proceed if IOMMU node is disabled*/
-	if (!iommu_present(&platform_bus_type))
-		return 0;
-
-	mutex_lock(&geni_se_dev->iommu_lock);
-	if (likely(geni_se_dev->iommu_map)) {
-		mutex_unlock(&geni_se_dev->iommu_lock);
-		return 0;
-	}
-
-	geni_se_dev->iommu_map = arm_iommu_create_mapping(&platform_bus_type,
-							  va_start, va_size);
-	if (IS_ERR(geni_se_dev->iommu_map)) {
-		GENI_SE_ERR(geni_se_dev->log_ctx, false, NULL,
-			"%s:%s iommu_create_mapping failure\n",
-			__func__, dev_name(cb_dev));
-		mutex_unlock(&geni_se_dev->iommu_lock);
-		return PTR_ERR(geni_se_dev->iommu_map);
-	}
-
-	if (geni_se_dev->iommu_s1_bypass) {
-		if (iommu_domain_set_attr(geni_se_dev->iommu_map->domain,
-					  DOMAIN_ATTR_S1_BYPASS, &bypass)) {
-			GENI_SE_ERR(geni_se_dev->log_ctx, false, NULL,
-				"%s:%s Couldn't bypass s1 translation\n",
-				__func__, dev_name(cb_dev));
-			arm_iommu_release_mapping(geni_se_dev->iommu_map);
-			geni_se_dev->iommu_map = NULL;
-			mutex_unlock(&geni_se_dev->iommu_lock);
-			return -EIO;
-		}
-	}
-
-	if (arm_iommu_attach_device(cb_dev, geni_se_dev->iommu_map)) {
-		GENI_SE_ERR(geni_se_dev->log_ctx, false, NULL,
-			"%s:%s couldn't arm_iommu_attach_device\n",
-			__func__, dev_name(cb_dev));
-		arm_iommu_release_mapping(geni_se_dev->iommu_map);
-		geni_se_dev->iommu_map = NULL;
-		mutex_unlock(&geni_se_dev->iommu_lock);
-		return -EIO;
-	}
-	mutex_unlock(&geni_se_dev->iommu_lock);
-	GENI_SE_DBG(geni_se_dev->log_ctx, false, NULL, "%s:%s successful\n",
-		    __func__, dev_name(cb_dev));
 	return 0;
 }
 
@@ -1564,16 +1566,22 @@ void geni_se_dump_dbg_regs(struct se_geni_rsc *rsc, void __iomem *base,
 	u32 se_dma_rx_len_in = 0;
 	u32 se_dma_tx_len = 0;
 	u32 se_dma_tx_len_in = 0;
+	u32 geni_m_irq_en = 0;
+	u32 geni_s_irq_en = 0;
+	u32 geni_dma_tx_irq_en = 0;
+	u32 geni_dma_rx_irq_en = 0;
 	struct geni_se_device *geni_se_dev;
 
 	if (!ipc)
 		return;
 
 	geni_se_dev = dev_get_drvdata(rsc->wrapper_dev);
-	if (unlikely(!geni_se_dev || !geni_se_dev->bus_bw))
+	if (unlikely(!geni_se_dev || !(geni_se_dev->bus_bw ||
+					geni_se_dev->bus_bw_noc)))
 		return;
 	if (unlikely(list_empty(&rsc->ab_list) || list_empty(&rsc->ib_list))) {
-		GENI_SE_DBG(ipc, false, NULL, "%s: Clocks not on\n", __func__);
+		GENI_SE_ERR(ipc, true, rsc->ctrl_dev, "%s: Clocks not on\n",
+								__func__);
 		return;
 	}
 	m_cmd0 = geni_read_reg(base, SE_GENI_M_CMD0);
@@ -1592,18 +1600,25 @@ void geni_se_dump_dbg_regs(struct se_geni_rsc *rsc, void __iomem *base,
 	se_dma_rx_len_in = geni_read_reg(base, SE_DMA_RX_LEN_IN);
 	se_dma_tx_len = geni_read_reg(base, SE_DMA_TX_LEN);
 	se_dma_tx_len_in = geni_read_reg(base, SE_DMA_TX_LEN_IN);
+	geni_m_irq_en = geni_read_reg(base, SE_GENI_M_IRQ_EN);
+	geni_s_irq_en = geni_read_reg(base, SE_GENI_S_IRQ_EN);
+	geni_dma_tx_irq_en = geni_read_reg(base, SE_DMA_TX_IRQ_EN);
+	geni_dma_rx_irq_en = geni_read_reg(base, SE_DMA_RX_IRQ_EN);
 
-	GENI_SE_DBG(ipc, false, NULL,
-	"%s: m_cmd0:0x%x, m_irq_status:0x%x, geni_status:0x%x, geni_ios:0x%x\n",
-	__func__, m_cmd0, m_irq_status, geni_status, geni_ios);
-	GENI_SE_DBG(ipc, false, NULL,
+	GENI_SE_DBG(ipc, true, rsc->ctrl_dev,
+	"%s: m_cmd0:0x%x, m_irq_status:0x%x, s_irq_status:0x%x, geni_status:0x%x, geni_ios:0x%x\n",
+	__func__, m_cmd0, m_irq_status, s_irq_status, geni_status, geni_ios);
+	GENI_SE_DBG(ipc, true, rsc->ctrl_dev,
 	"dma_rx_irq:0x%x, dma_tx_irq:0x%x, rx_fifo_sts:0x%x, tx_fifo_sts:0x%x\n"
 	, dma_rx_irq, dma_tx_irq, rx_fifo_status, tx_fifo_status);
-	GENI_SE_DBG(ipc, false, NULL,
+	GENI_SE_DBG(ipc, true, rsc->ctrl_dev,
 	"se_dma_dbg:0x%x, m_cmd_ctrl:0x%x, dma_rxlen:0x%x, dma_rxlen_in:0x%x\n",
 	se_dma_dbg, m_cmd_ctrl, se_dma_rx_len, se_dma_rx_len_in);
-	GENI_SE_DBG(ipc, false, NULL,
+	GENI_SE_DBG(ipc, true, rsc->ctrl_dev,
 	"dma_txlen:0x%x, dma_txlen_in:0x%x\n", se_dma_tx_len, se_dma_tx_len_in);
+	GENI_SE_DBG(ipc, false, NULL,
+	"dma_txirq_en:0x%x, dma_rxirq_en:0x%x geni_m_irq_en:0x%x geni_s_irq_en:0x%x\n",
+	geni_dma_tx_irq_en, geni_dma_rx_irq_en, geni_m_irq_en, geni_s_irq_en);
 }
 EXPORT_SYMBOL(geni_se_dump_dbg_regs);
 
@@ -1687,9 +1702,9 @@ static struct msm_bus_scale_pdata *ab_ib_register(struct platform_device *pdev,
 out:
 	if (mem_err) {
 		for ( ; i > 0; i--)
-			kfree(usecase[i-1].vectors);
-		kfree(usecase);
-		kfree(pdata);
+			devm_kfree(dev, usecase[i-1].vectors);
+		devm_kfree(dev, usecase);
+		devm_kfree(dev, pdata);
 	}
 	return NULL;
 }
@@ -1754,10 +1769,11 @@ static int geni_se_probe(struct platform_device *pdev)
 	}
 
 	geni_se_dev->dev = dev;
-
+	geni_se_dev->cb_dev = dev;
 	ret = of_property_read_u32(dev->of_node, "qcom,msm-bus,num-paths",
 					&geni_se_dev->num_paths);
 	if (!ret) {
+		geni_se_dev->update = 0;
 		geni_se_dev->pdata = ab_ib_register(pdev, geni_se_dev);
 		if (geni_se_dev->pdata == NULL) {
 			dev_err(dev,
@@ -1788,6 +1804,8 @@ static int geni_se_probe(struct platform_device *pdev)
 		}
 	}
 
+	geni_se_dev->vote_for_bw = of_property_read_bool(dev->of_node,
+							"qcom,vote-for-bw");
 	geni_se_dev->iommu_s1_bypass = of_property_read_bool(dev->of_node,
 							"qcom,iommu-s1-bypass");
 	geni_se_dev->bus_bw_set = default_bus_bw_set;
@@ -1829,10 +1847,6 @@ static int geni_se_remove(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct geni_se_device *geni_se_dev = dev_get_drvdata(dev);
 
-	if (likely(!IS_ERR_OR_NULL(geni_se_dev->iommu_map))) {
-		arm_iommu_detach_device(geni_se_dev->cb_dev);
-		arm_iommu_release_mapping(geni_se_dev->iommu_map);
-	}
 	ipc_log_context_destroy(geni_se_dev->log_ctx);
 	devm_iounmap(dev, geni_se_dev->base);
 	devm_kfree(dev, geni_se_dev);

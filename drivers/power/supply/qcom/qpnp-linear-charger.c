@@ -1,21 +1,14 @@
-/* Copyright (c) 2013-2015, 2017-2020, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2015, 2017-2021, The Linux Foundation. All rights reserved.
  */
+
 #define pr_fmt(fmt)	"CHG: %s: " fmt, __func__
 
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/err.h>
-#include <linux/extcon.h>
+#include <linux/extcon-provider.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_device.h>
@@ -24,6 +17,8 @@
 #include <linux/qpnp/qpnp-adc.h>
 #include <linux/alarmtimer.h>
 #include <linux/bitops.h>
+#include <linux/iio/iio.h>
+#include <linux/iio/consumer.h>
 #include <linux/leds.h>
 #include <linux/debugfs.h>
 #include <linux/regmap.h>
@@ -198,6 +193,7 @@ static inline int get_bpd(const char *name)
 		if (strcmp(bpd_label[i], name) == 0)
 			return i;
 	}
+
 	return -EINVAL;
 }
 
@@ -373,6 +369,8 @@ struct qpnp_lbc_chip {
 	unsigned int			therm_lvl_sel;
 	unsigned int			*thermal_mitigation;
 	unsigned int			cfg_safe_current;
+	unsigned int			cfg_volt_cutoff_mv;
+	unsigned int			cutoff_threshold_uv;
 	unsigned int			cfg_tchg_mins;
 	unsigned int			chg_failed_count;
 	unsigned int			supported_feature_flag;
@@ -395,6 +393,8 @@ struct qpnp_lbc_chip {
 	int				parallel_charging_enabled;
 	int				lbc_max_chg_current;
 	int				ichg_now;
+	int				current_soc;
+	int				cutoff_count;
 
 	struct alarm			vddtrim_alarm;
 	struct work_struct		vddtrim_work;
@@ -410,7 +410,8 @@ struct qpnp_lbc_chip {
 	struct power_supply		*batt_psy;
 	struct power_supply_desc	batt_psy_d;
 	struct qpnp_adc_tm_btm_param	adc_param;
-	struct qpnp_vadc_chip		*vadc_dev;
+	struct iio_channel		*vbat_sns;
+	struct iio_channel		*lr_mux1_batt_therm;
 	struct qpnp_adc_tm_chip		*adc_tm_dev;
 	struct led_classdev		led_cdev;
 	struct dentry			*debug_root;
@@ -1218,16 +1219,15 @@ out:
 
 static int get_prop_battery_voltage_now(struct qpnp_lbc_chip *chip)
 {
-	int rc = 0;
-	struct qpnp_vadc_result results;
+	int rc = 0, batt_volt;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, VBAT_SNS, &results);
-	if (rc) {
+	rc = iio_read_channel_processed(chip->vbat_sns, &batt_volt);
+	if (rc < 0) {
 		pr_err("Unable to read vbat rc=%d\n", rc);
 		return 0;
 	}
 
-	return results.physical;
+	return batt_volt;
 }
 
 static int get_prop_batt_present(struct qpnp_lbc_chip *chip)
@@ -1290,27 +1290,6 @@ static int get_prop_charge_type(struct qpnp_lbc_chip *chip)
 	return POWER_SUPPLY_CHARGE_TYPE_NONE;
 }
 
-static int get_prop_batt_status(struct qpnp_lbc_chip *chip)
-{
-	int rc;
-	u8 reg_val;
-
-	if (qpnp_lbc_is_usb_chg_plugged_in(chip) && chip->chg_done)
-		return POWER_SUPPLY_STATUS_FULL;
-
-	rc = qpnp_lbc_read(chip, chip->chgr_base + INT_RT_STS_REG,
-				&reg_val, 1);
-	if (rc) {
-		pr_err("Failed to read interrupt sts\n");
-		return POWER_SUPPLY_CHARGE_TYPE_NONE;
-	}
-
-	if (reg_val & FAST_CHG_ON_IRQ)
-		return POWER_SUPPLY_STATUS_CHARGING;
-
-	return POWER_SUPPLY_STATUS_DISCHARGING;
-}
-
 static int get_prop_current_now(struct qpnp_lbc_chip *chip)
 {
 	union power_supply_propval ret = {0,};
@@ -1359,6 +1338,47 @@ static int get_prop_capacity(struct qpnp_lbc_chip *chip)
 	return DEFAULT_CAPACITY;
 }
 
+#define CUTOFF_COUNT	3
+static int get_prop_batt_status(struct qpnp_lbc_chip *chip)
+{
+	int rc, curr_now, soc_now, curr_volt;
+	u8 reg_val;
+
+	/*
+	 * If SOC = 0 and we are discharging with input connected, report
+	 * the battery status as DISCHARGING.
+	 */
+	soc_now = chip->current_soc;
+	curr_now = get_prop_current_now(chip);
+	curr_volt = get_prop_battery_voltage_now(chip);
+	if (qpnp_lbc_is_usb_chg_plugged_in(chip) && soc_now == 0) {
+		if ((curr_now > 0) && (curr_volt < chip->cutoff_threshold_uv)) {
+			if (chip->cutoff_count > CUTOFF_COUNT)
+				return POWER_SUPPLY_STATUS_DISCHARGING;
+			chip->cutoff_count++;
+		} else {
+			chip->cutoff_count = 0;
+		}
+	} else {
+		chip->cutoff_count = 0;
+	}
+
+	if (qpnp_lbc_is_usb_chg_plugged_in(chip) && chip->chg_done)
+		return POWER_SUPPLY_STATUS_FULL;
+
+	rc = qpnp_lbc_read(chip, chip->chgr_base + INT_RT_STS_REG,
+				&reg_val, 1);
+	if (rc) {
+		pr_err("Failed to read interrupt sts\n");
+		return POWER_SUPPLY_CHARGE_TYPE_NONE;
+	}
+
+	if (reg_val & FAST_CHG_ON_IRQ)
+		return POWER_SUPPLY_STATUS_CHARGING;
+
+	return POWER_SUPPLY_STATUS_DISCHARGING;
+}
+
 static int get_bms_property(struct qpnp_lbc_chip *chip,
 				enum power_supply_property psy_prop)
 {
@@ -1396,21 +1416,19 @@ static int get_prop_charge_count(struct qpnp_lbc_chip *chip)
 #define DEFAULT_TEMP		250
 static int get_prop_batt_temp(struct qpnp_lbc_chip *chip)
 {
-	int rc = 0;
-	struct qpnp_vadc_result results;
+	int rc = 0, batt_temp;
 
 	if (chip->cfg_use_fake_battery || !get_prop_batt_present(chip))
 		return DEFAULT_TEMP;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, LR_MUX1_BATT_THERM, &results);
-	if (rc) {
+	rc = iio_read_channel_processed(chip->lr_mux1_batt_therm, &batt_temp);
+	if (rc < 0) {
 		pr_debug("Unable to read batt temperature rc=%d\n", rc);
 		return DEFAULT_TEMP;
 	}
-	pr_debug("get_bat_temp %d, %lld\n", results.adc_code,
-							results.physical);
+	pr_debug("get_bat_temp %d\n", batt_temp);
 
-	return (int)results.physical;
+	return batt_temp;
 }
 
 static void qpnp_lbc_set_appropriate_current(struct qpnp_lbc_chip *chip)
@@ -1608,7 +1626,7 @@ static int qpnp_batt_property_is_writeable(struct power_supply *psy,
  * the SOC has fallen below the resume threshold.
  *
  * In short, when SOC resume happens:
- * a. overide the comparator to output 0
+ * a. override the comparator to output 0
  * b. enable charging
  *
  * When vbatdet based resume happens:
@@ -1704,7 +1722,9 @@ static int qpnp_batt_power_set_property(struct power_supply *psy,
 		return -EINVAL;
 	}
 
-	power_supply_changed(chip->batt_psy);
+	if (chip->bat_if_base && chip->batt_psy)
+		power_supply_changed(chip->batt_psy);
+
 	return rc;
 }
 
@@ -1750,6 +1770,7 @@ static int qpnp_batt_power_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = get_prop_capacity(chip);
+		chip->current_soc = val->intval;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = get_prop_current_now(chip);
@@ -2030,7 +2051,7 @@ static int qpnp_lbc_parallel_get_property(struct power_supply *psy,
 static void qpnp_lbc_jeita_adc_notification(enum qpnp_tm_state state, void *ctx)
 {
 	struct qpnp_lbc_chip *chip = ctx;
-	bool bat_warm = 0, bat_cool = 0;
+	bool bat_warm = false, bat_cool = false;
 	int temp;
 	unsigned long flags;
 
@@ -2409,6 +2430,7 @@ do {									\
 				" property rc = %d\n", rc);		\
 } while (0)
 
+#define DEFAULT_CUTOFF_MV 3400
 static int qpnp_charger_read_dt_props(struct qpnp_lbc_chip *chip)
 {
 	int rc = 0;
@@ -2418,8 +2440,14 @@ static int qpnp_charger_read_dt_props(struct qpnp_lbc_chip *chip)
 	OF_PROP_READ(chip, cfg_safe_voltage_mv, "vddsafe-mv", rc, 0);
 	OF_PROP_READ(chip, cfg_min_voltage_mv, "vinmin-mv", rc, 0);
 	OF_PROP_READ(chip, cfg_safe_current, "ibatsafe-ma", rc, 0);
+	OF_PROP_READ(chip, cfg_volt_cutoff_mv, "v-cutoff-mv", rc, 0);
 	if (rc)
 		pr_err("Error reading required property rc=%d\n", rc);
+
+	if (!chip->cfg_volt_cutoff_mv)
+		chip->cfg_volt_cutoff_mv = DEFAULT_CUTOFF_MV;
+
+	chip->cutoff_threshold_uv = (chip->cfg_volt_cutoff_mv - 100) * 1000;
 
 	OF_PROP_READ(chip, cfg_tchg_mins, "tchg-mins", rc, 1);
 	OF_PROP_READ(chip, cfg_warm_bat_decidegc, "warm-bat-decidegc", rc, 1);
@@ -2541,10 +2569,11 @@ static int qpnp_charger_read_dt_props(struct qpnp_lbc_chip *chip)
 		}
 	}
 
-	pr_debug("vddmax-mv=%d, vddsafe-mv=%d, vinmin-mv=%d, ibatsafe-ma=$=%d\n",
+	pr_debug("vddmax-mv=%d, vddsafe-mv=%d, vinmin-mv=%d, v-cutoff-mv=%d, ibatsafe-ma=$=%d\n",
 			chip->cfg_max_voltage_mv,
 			chip->cfg_safe_voltage_mv,
 			chip->cfg_min_voltage_mv,
+			chip->cfg_volt_cutoff_mv,
 			chip->cfg_safe_current);
 	pr_debug("warm-bat-decidegc=%d, cool-bat-decidegc=%d, batt-hot-percentage=%d, batt-cold-percentage=%d\n",
 			chip->cfg_warm_bat_decidegc,
@@ -2662,12 +2691,17 @@ static irqreturn_t qpnp_lbc_usbin_valid_irq_handler(int irq, void *_chip)
 
 		pr_debug("Updating usb_psy PRESENT property\n");
 		if (chip->usb_present)
-			extcon_set_cable_state_(chip->extcon,
+			extcon_set_state_sync(chip->extcon,
 						EXTCON_USB, true);
 		else
-			extcon_set_cable_state_(chip->extcon,
+			extcon_set_state_sync(chip->extcon,
 						EXTCON_USB, false);
-		power_supply_changed(chip->usb_psy);
+	}
+
+	power_supply_changed(chip->usb_psy);
+	if (chip->bat_if_base) {
+		pr_debug("power supply changed batt_psy\n");
+		power_supply_changed(chip->batt_psy);
 	}
 
 	return IRQ_HANDLED;
@@ -2999,7 +3033,11 @@ static int qpnp_lbc_get_irqs(struct qpnp_lbc_chip *chip, u8 subtype,
 		get_irq_resource(chip, USB_OVER_TEMP, "usb-over-temp", child);
 		get_irq_resource(chip, USB_CHG_GONE, "chg-gone", child);
 		break;
-	};
+
+	default:
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -3019,9 +3057,9 @@ static void determine_initial_status(struct qpnp_lbc_chip *chip)
 					&chip->irqs[USB_CHG_GONE]);
 			qpnp_chg_collapsible_chgr_config(chip, 1);
 		}
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, true);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, true);
 	} else {
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, false);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, false);
 	}
 	power_supply_changed(chip->usb_psy);
 }
@@ -3349,6 +3387,7 @@ static int qpnp_lbc_main_probe(struct platform_device *pdev)
 	dev_set_drvdata(&pdev->dev, chip);
 	device_init_wakeup(&pdev->dev, 1);
 	chip->fake_battery_soc = -EINVAL;
+	chip->current_soc = DEFAULT_CAPACITY;
 	chip->usb_supply_type = POWER_SUPPLY_TYPE_UNKNOWN;
 
 	chip->extcon = devm_extcon_dev_allocate(chip->dev,
@@ -3416,12 +3455,24 @@ static int qpnp_lbc_main_probe(struct platform_device *pdev)
 		goto fail_chg_enable;
 	}
 
-	chip->vadc_dev = qpnp_get_vadc(chip->dev, "chg");
-	if (IS_ERR(chip->vadc_dev)) {
-		rc = PTR_ERR(chip->vadc_dev);
-		if (rc != -EPROBE_DEFER)
-			pr_err("vadc prop missing rc=%d\n",
-					rc);
+
+	chip->vbat_sns  = iio_channel_get(&pdev->dev, "vbat_sns");
+	if (IS_ERR(chip->vbat_sns)) {
+		if (PTR_ERR(chip->vbat_sns) != -EPROBE_DEFER)
+			pr_err("vbat_sns unavailable %ld\n",
+				PTR_ERR(chip->vbat_sns));
+		rc = PTR_ERR(chip->vbat_sns);
+		chip->vbat_sns = NULL;
+		goto fail_chg_enable;
+	}
+
+	chip->lr_mux1_batt_therm  = iio_channel_get(&pdev->dev, "batt_therm");
+	if (IS_ERR(chip->lr_mux1_batt_therm)) {
+		if (PTR_ERR(chip->lr_mux1_batt_therm) != -EPROBE_DEFER)
+			pr_err("lr_mux1_batt_therm unavailable %ld\n",
+				PTR_ERR(chip->lr_mux1_batt_therm));
+		rc = PTR_ERR(chip->lr_mux1_batt_therm);
+		chip->lr_mux1_batt_therm = NULL;
 		goto fail_chg_enable;
 	}
 
@@ -3608,7 +3659,6 @@ static struct platform_driver qpnp_lbc_driver = {
 	.remove		= qpnp_lbc_remove,
 	.driver		= {
 		.name		= QPNP_CHARGER_DEV_NAME,
-		.owner		= THIS_MODULE,
 		.of_match_table	= qpnp_lbc_match_table,
 	},
 };

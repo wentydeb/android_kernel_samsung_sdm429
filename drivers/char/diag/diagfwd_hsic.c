@@ -1,13 +1,5 @@
-/* Copyright (c) 2012-2014, 2016 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2012-2014, 2016-2018 The Linux Foundation. All rights reserved.
  */
 
 #include <linux/slab.h>
@@ -173,7 +165,7 @@ static int hsic_open(int id)
 
 	err = diag_bridge_open(ch->id, &diag_hsic_ops[ch->id]);
 	if (err) {
-		pr_err("diag: Unable to open HSIC channel %d, err: %d",
+		pr_err("diag: Unable to open HSIC channel %d, err: %d\n",
 		       ch->id, err);
 		return err;
 	}
@@ -325,7 +317,6 @@ static struct platform_driver msm_hsic_ch_driver = {
 	.remove = diag_hsic_remove,
 	.driver = {
 		   .name = "diag_bridge",
-		   .owner = THIS_MODULE,
 		   .pm   = &diagfwd_hsic_dev_pm_ops,
 		   },
 };
@@ -392,6 +383,7 @@ static struct diag_remote_dev_ops diag_hsic_fwd_ops = {
 	.queue_read = hsic_queue_read,
 	.write = hsic_write,
 	.fwd_complete = hsic_fwd_complete,
+	.remote_proc_check = NULL,
 };
 
 int diag_hsic_init(void)

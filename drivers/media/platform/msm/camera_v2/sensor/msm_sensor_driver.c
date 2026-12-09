@@ -1,4 +1,5 @@
-/* Copyright (c) 2013-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -18,12 +19,6 @@
 #include "msm_cci.h"
 #include "msm_camera_dt_util.h"
 #include "msm_sensor_driver.h"
-//++bug 601075,jiaozhibin.wt,add, 2020.11.21,P81081DA7 project camera kernel code for gc2375h_lhyx bring up
-#include <linux/hardware_info.h>//bug515614 yinjie1.wt, add,2019/12/02,86118 project camera kernel code for bring up(add hardware info)
-#include <linux/of_gpio.h>
-#include <linux/cdev.h>       /* cdev_init */
-#include <linux/platform_device.h>
-//--bug 601075,jiaozhibin.wt,add, 2020.11.21,P81081DA7 project camera kernel code for gc2375h_lhyx bring up
 
 /* Logging macro */
 #undef CDBG
@@ -36,198 +31,6 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev);
 
 /* Static declaration */
 static struct msm_sensor_ctrl_t *g_sctrl[MAX_CAMERAS];
-
-//+bug 600732,huangguoyong.wt, add,2020/11/27,86118 project camera kernel code for bring up(dual camera)
-#define samsung_dcam_cal
-#ifdef samsung_dcam_cal
-static struct device_attribute dev_attr_dcam_cal;
-struct class *dcam_class;
-static int8_t cam_num = 0;
-#endif
-
-#define HI1336_BACKMAIN_MATCH_MODULE_INFO
-
-int hi846_insensor_read_otp_info_match_sensor(struct msm_sensor_ctrl_t * s_ctrl);
-int gc5035_insensor_read_otp_info_match_sensor(struct msm_sensor_ctrl_t * s_ctrl);
-static int msm_sensor_gc8034_otp_get_group_index(uint8_t flag)
-{
-    int8_t group_index = -1;
-    if((flag&0x03) == 0x01)
-        group_index = 2;
-    else if(((flag&0x0C)>> 2) == 0x01)
-        group_index = 1;
-    else{
-        group_index = -1;
-    }
-    pr_info("gc8034 group_index=%d",group_index);
-    return group_index;
-}
-
-/******************************************
- event:
-   0x00:  set main camera name
-   0x01 :  set front camera name
-   0x10: set main camera module ID
-   0x11: set front camera module ID
-******************************************/
-void msm_sensor_set_info(int event,void* buf)
-{
-   char* s_name = NULL;
-   uint8_t* e_buf = NULL;
-   char* m_mod_txd = "tongxingda";
-   char* m_mod_lce = "lce";
-   char* m_mod_shinetech = "shinetech";
-   char* m_mod_truly = "truly";
-   char* m_mod_holitech = "holitech";
-   char* m_mod_qunhui = "qunhui";
-   char* unknown = "Unknown";
-   if(buf == NULL ){
-          pr_err("%s: error camera info \n", __func__);
-          return;
-   }
-   if(event < 0x10)
-         s_name = (char*)buf;
-   else {
-         e_buf = (uint8_t*)buf;
-   }
-
-   switch(event){
-        case 0x00:
-		hardwareinfo_set_prop(HARDWARE_BACK_CAM, s_name);
-		break;
-	case 0x01:
-		hardwareinfo_set_prop(HARDWARE_FRONT_CAM, s_name);
-		break;
-	case 0x02:
-		hardwareinfo_set_prop(HARDWARE_BACK_SUBCAM, s_name);//bug519750 [camera-BSP][other]camera id change for aux camera and wide camera sensor name
-		break;
-	case 0x03:
-		hardwareinfo_set_prop(HARDWARE_BACK_WIDE_CAM, s_name);//bug519750 [camera-BSP][other]camera id change for aux camera and wide camera sensor name
-		break;
-	case 0x10:
-		if((e_buf[0] == 0x55)&&(e_buf[1] == 0x19)){
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_txd);
-			s_name = m_mod_txd;
-			cam_num = 1;
-		}else if((e_buf[0] == 0x55)&&(e_buf[1] == 0x10)){
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_holitech);
-			s_name = m_mod_holitech;
-			cam_num = 2;
-		}
-		else if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x19))|| \
-		         ((e_buf[0] == 0x13)&&(e_buf[1+8] == 0x19))||  \
-		         ((e_buf[0] == 0x37)&&(e_buf[1+16] == 0x19)))
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_txd);
-			s_name = m_mod_txd;
-			cam_num = 1;
-		}
-		else if(msm_sensor_gc8034_otp_get_group_index(e_buf[(9*128 + 0x0378/8)]) == 1 && e_buf[(9*128 + 0x0380/8)] == 0x0A)
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_qunhui);
-			s_name = m_mod_qunhui;
-		}
-		else if(msm_sensor_gc8034_otp_get_group_index(e_buf[(9*128 + 0x0378/8)]) == 2 && e_buf[(9*128 + 0x03C0/8)] == 0x0A)
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_qunhui);
-			s_name = m_mod_qunhui;
-		}
-		else if((e_buf[0] == 0x55)&&(e_buf[1] == 0x06)){
-			hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,m_mod_truly);
-			s_name = m_mod_truly;
-			cam_num = 3;
-		}
-		//+bug 515614,huangguoyong.wt,add,2020/11/25, P81081 machine the factory display problem
-		//else
-			//hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,unknown);
-		//-bug 515614,huangguoyong.wt,add,2020/11/25, P81081 machine the factory display problem
-		break;
-	case 0x11:
-		pr_err("otp module info debug e_buf[0] = 0x%x, e_buf[1] = 0x%x, e_buf[1+8] = 0x%x,  e_buf[1+16] = 0x%x", e_buf[0], e_buf[1], e_buf[1+8], e_buf[1+16]);
-		if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x17))|| \
-			((e_buf[0] == 0x13)&&(e_buf[1+ (0x0212 - 0x0201)*1] == 0x17))||  \
-			((e_buf[0] == 0x37)&&(e_buf[1+(0x0212 - 0x0201)*2] == 0x17))){
-			hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,m_mod_shinetech);
-			s_name = m_mod_shinetech;
-		}
-		else if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x19))|| \
-			((e_buf[0] == 0x13)&&(e_buf[1+(0x0212 - 0x0201)*1] == 0x19))||  \
-			((e_buf[0] == 0x37)&&(e_buf[1+(0x0212 - 0x0201)*2] == 0x19)))
-		{
-			hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,m_mod_txd);
-			s_name = m_mod_txd;
-		}
-		else if((e_buf[0] == 0x55)&&(e_buf[1] == 0x19))
-		{
-			hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,m_mod_txd);
-			s_name = m_mod_txd;
-		}
-		else if(((e_buf[0] == 0x55)&&(e_buf[1] == 0x10))|| \
-			((e_buf[(0x0A0D - 0x0A04 + 1)] == 0x55)&&(e_buf[(0x0A0D - 0x0A04 + 2)] == 0x10)))  //Type Bug440446, wuhaopeng.wt, add, 2019.06.26, add s5k4h7_front hardware info
-		{
-			hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,m_mod_holitech);
-			s_name = m_mod_txd;
-		}
-		else
-			hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,unknown);
-		break;
-	case 0x12:
-		pr_err("otp module info debug e_buf[0] = 0x%x, e_buf[1] = 0x%x, e_buf[1+8] = 0x%x,  e_buf[1+16] = 0x%x", e_buf[0], e_buf[1], e_buf[1+8], e_buf[1+16]);
-		if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x06))|| \
-			((e_buf[0] == 0x13)&&(e_buf[1+(0x0212 - 0x0201)*1] == 0x06))||  \
-			((e_buf[0] == 0x37)&&(e_buf[1+(0x0212 - 0x0201)*2] == 0x06)))
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_WIDE_CAM_MOUDULE_ID,m_mod_truly);
-			s_name = m_mod_truly;
-		}
-		else if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x17))|| \
-			((e_buf[0] == 0x13)&&(e_buf[1+(0x0212 - 0x0201)*1] == 0x17))||  \
-			((e_buf[0] == 0x37)&&(e_buf[1+(0x0212 - 0x0201)*2] == 0x17))||  \
-			((e_buf[0] == 0x55)&&(e_buf[1] == 0x17)))
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_WIDE_CAM_MOUDULE_ID,m_mod_shinetech);
-			s_name = m_mod_shinetech;
-		}
-		else if(((e_buf[0] == 0x55)&&(e_buf[1] == 0x10))|| \
-			((e_buf[(0x0A0D - 0x0A04 + 1)] == 0x55)&&(e_buf[(0x0A0D - 0x0A04 + 2)] == 0x10)))  //add by shanglei.wt for s5k4h7_wide
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_WIDE_CAM_MOUDULE_ID,m_mod_holitech);
-			s_name = m_mod_holitech;
-		}
-		else
-			hardwareinfo_set_prop(HARDWARE_BACK_WIDE_CAM_MOUDULE_ID,unknown);
-		break;
-	case 0x13:
-		pr_err("otp module info debug e_buf[0] = %d, e_buf[1] = %d, e_buf[2] = %d, ", e_buf[0], e_buf[1], e_buf[2]);
-		pr_err("otp module info debug e_buf[730] = %d, e_buf[731] = %d, e_buf[739] = %d, ", e_buf[730], e_buf[731], e_buf[739]);
-		if(((e_buf[0] == 0x01)&&(e_buf[1] == 0x17))|| \
-			((e_buf[0] == 0x13)&&(e_buf[1+(0x0412 - 0x0401)*1] == 0x17))||  \
-			((e_buf[0] == 0x37)&&(e_buf[1+(0x0412 - 0x0401)*2] == 0x17))){
-			hardwareinfo_set_prop(HARDWARE_BACK_SUBCAM_MODULEID,m_mod_shinetech);
-			s_name = m_mod_shinetech;
-		}
-		else if((( ((e_buf[730] >> 2) & 0x03) == 0x01) && (e_buf[731] == 0x18))|| \
-			( ( (e_buf[730] & 0x03) == 0x01) && (e_buf[739] == 0x18)))
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_SUBCAM_MODULEID,m_mod_lce);
-			s_name = m_mod_lce;
-		}
-		else if((( ((e_buf[730] >> 2) & 0x03) == 0x01) && (e_buf[731] == 0x10))|| \
-			( ( (e_buf[730] & 0x03) == 0x01) && (e_buf[739] == 0x10)))
-		{
-			hardwareinfo_set_prop(HARDWARE_BACK_SUBCAM_MODULEID,m_mod_holitech);
-			s_name = m_mod_holitech;
-		}
-		else
-			hardwareinfo_set_prop(HARDWARE_BACK_SUBCAM_MODULEID,unknown);
-		break;
-	default:
-		pr_err("%s: unknown event \n", __func__);
-		return;
-   }
-   pr_err("%s:event Id 0x%x, %s \n", __func__,event,s_name?s_name:unknown);
-}
-//-bug 600732,huangguoyong.wt, add,2020/11/27,86118 project camera kernel code for bring up(dual camera)
 
 static int msm_sensor_platform_remove(struct platform_device *pdev)
 {
@@ -262,7 +65,6 @@ static struct platform_driver msm_sensor_platform_driver = {
 	.probe = msm_sensor_driver_platform_probe,
 	.driver = {
 		.name = "qcom,camera",
-		.owner = THIS_MODULE,
 		.of_match_table = msm_sensor_driver_dt_match,
 	},
 	.remove = msm_sensor_platform_remove,
@@ -288,7 +90,7 @@ static int32_t msm_sensor_driver_create_i2c_v4l_subdev
 	if (s_ctrl->bypass_video_node_creation == 0) {
 		rc = camera_init_v4l2(&client->dev, &session_id);
 		if (rc < 0) {
-			pr_err("failed: camera_init_i2c_v4l2 rc %d", rc);
+			pr_err("failed: camera_init_i2c_v4l2 rc %d\n", rc);
 			return rc;
 		}
 	}
@@ -308,7 +110,7 @@ static int32_t msm_sensor_driver_create_i2c_v4l_subdev
 	s_ctrl->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x3;
 	rc = msm_sd_register(&s_ctrl->msm_sd);
 	if (rc < 0) {
-		pr_err("failed: msm_sd_register rc %d", rc);
+		pr_err("failed: msm_sd_register rc %d\n", rc);
 		return rc;
 	}
 	msm_sensor_v4l2_subdev_fops = v4l2_subdev_fops;
@@ -331,7 +133,7 @@ static int32_t msm_sensor_driver_create_v4l_subdev
 	if (s_ctrl->bypass_video_node_creation == 0) {
 		rc = camera_init_v4l2(&s_ctrl->pdev->dev, &session_id);
 		if (rc < 0) {
-			pr_err("failed: camera_init_v4l2 rc %d", rc);
+			pr_err("failed: camera_init_v4l2 rc %d\n", rc);
 			return rc;
 		}
 	}
@@ -351,7 +153,7 @@ static int32_t msm_sensor_driver_create_v4l_subdev
 	s_ctrl->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x3;
 	rc = msm_sd_register(&s_ctrl->msm_sd);
 	if (rc < 0) {
-		pr_err("failed: msm_sd_register rc %d", rc);
+		pr_err("failed: msm_sd_register rc %d\n", rc);
 		return rc;
 	}
 	msm_cam_copy_v4l2_subdev_fops(&msm_sensor_v4l2_subdev_fops);
@@ -684,11 +486,11 @@ static int32_t msm_sensor_get_pw_settings_compat(
 		kzalloc(sizeof(*ps32) * size, GFP_KERNEL);
 
 	if (!ps32) {
-		pr_err("failed: no memory ps32");
+		pr_err("failed: no memory ps32\n");
 		return -ENOMEM;
 	}
 	if (copy_from_user(ps32, (void __user *)us_ps, sizeof(*ps32) * size)) {
-		pr_err("failed: copy_from_user");
+		pr_err("failed: copy_from_user\n");
 		kfree(ps32);
 		return -EFAULT;
 	}
@@ -718,7 +520,7 @@ static int32_t msm_sensor_create_pd_settings(void *setting,
 		rc = msm_sensor_get_pw_settings_compat(
 			pd, pu, size_down);
 		if (rc < 0) {
-			pr_err("failed");
+			pr_err("failed\n");
 			return -EFAULT;
 		}
 	} else
@@ -726,7 +528,7 @@ static int32_t msm_sensor_create_pd_settings(void *setting,
 	{
 		if (copy_from_user(
 			pd, (void __user *)pu, sizeof(*pd) * size_down)) {
-			pr_err("failed: copy_from_user");
+			pr_err("failed: copy_from_user\n");
 			return -EFAULT;
 		}
 	}
@@ -756,7 +558,7 @@ static int32_t msm_sensor_get_power_down_settings(void *setting,
 		size_down = slave_info->power_setting_array.size;
 	/* Validate size_down */
 	if (size_down > MAX_POWER_CONFIG) {
-		pr_err("failed: invalid size_down %d", size_down);
+		pr_err("failed: invalid size_down %d\n", size_down);
 		return -EINVAL;
 	}
 	/* Allocate memory for power down setting */
@@ -768,28 +570,29 @@ static int32_t msm_sensor_get_power_down_settings(void *setting,
 #ifdef CONFIG_COMPAT
 		if (is_compat_task()) {
 			rc = msm_sensor_get_pw_settings_compat(
-				pd, slave_info->power_setting_array.
-				power_down_setting, size_down);
+				pd, slave_info->power_setting_array
+				.power_down_setting, size_down);
 			if (rc < 0) {
-				pr_err("failed");
+				pr_err("failed\n");
 				kfree(pd);
 				return -EFAULT;
 			}
 		} else
 #endif
-		if (copy_from_user(
-			pd, (void __user *)slave_info->power_setting_array.
-			power_down_setting, sizeof(*pd) * size_down)) {
-			pr_err("failed: copy_from_user");
-			kfree(pd);
-			return -EFAULT;
-		}
+			if (copy_from_user(pd,
+				(void __user *)slave_info->power_setting_array
+				.power_down_setting,
+				sizeof(*pd) * size_down)) {
+				pr_err("failed: copy_from_user\n");
+				kfree(pd);
+				return -EFAULT;
+			}
 	} else {
 
 		rc = msm_sensor_create_pd_settings(setting, pd, size_down,
 			slave_info->power_setting_array.power_setting);
 		if (rc < 0) {
-			pr_err("failed");
+			pr_err("failed\n");
 			kfree(pd);
 			return -EFAULT;
 		}
@@ -833,10 +636,10 @@ static int32_t msm_sensor_get_power_up_settings(void *setting,
 #ifdef CONFIG_COMPAT
 	if (is_compat_task()) {
 		rc = msm_sensor_get_pw_settings_compat(pu,
-			slave_info->power_setting_array.
-				power_setting, size);
+			slave_info->power_setting_array
+				.power_setting, size);
 		if (rc < 0) {
-			pr_err("failed");
+			pr_err("failed\n");
 			kfree(pu);
 			return -EFAULT;
 		}
@@ -847,7 +650,7 @@ static int32_t msm_sensor_get_power_up_settings(void *setting,
 			(void __user *)
 			slave_info->power_setting_array.power_setting,
 			sizeof(*pu) * size)) {
-			pr_err("failed: copy_from_user");
+			pr_err("failed: copy_from_user\n");
 			kfree(pu);
 			return -EFAULT;
 		}
@@ -876,14 +679,14 @@ static int32_t msm_sensor_get_power_settings(void *setting,
 
 	rc = msm_sensor_get_power_up_settings(setting, slave_info, power_info);
 	if (rc < 0) {
-		pr_err("failed");
+		pr_err("failed\n");
 		return -EINVAL;
 	}
 
 	rc = msm_sensor_get_power_down_settings(setting, slave_info,
 		power_info);
 	if (rc < 0) {
-		pr_err("failed");
+		pr_err("failed\n");
 		return -EINVAL;
 	}
 	return rc;
@@ -943,88 +746,10 @@ static int32_t msm_sensor_driver_is_special_support(
 	return rc;
 }
 
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(multi cam compatibility)
-#define S5K3L6_ID_REG_ADDR                        0x0001
-#define S5K3L6_BACKMAIN_HLT_MODULE_ID             16
-#define S5K3L6_BACKMAIN_TS_MODULE_ID              19
-
-int s5k3l6_eeprom_read_info_match_sensor(struct msm_sensor_ctrl_t * s_ctrl)
-{
-   uint16_t module_id = 0;
-   int match_result;
-   int rc;
-
-   rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_read((s_ctrl->sensor_i2c_client), S5K3L6_ID_REG_ADDR, &module_id, 1);
-   pr_err("s5k3l6 module id is : %d\n", module_id);
-   if((strcmp(s_ctrl->sensordata->sensor_name, "s5k3l6_backmain_holitech") == 0) && module_id == S5K3L6_BACKMAIN_HLT_MODULE_ID)
-   {
-      match_result = true;
-      pr_info("match sensor is s5k3l6_backmain_hlt\n");
-   }
-   else if((strcmp(s_ctrl->sensordata->sensor_name, "s5k3l6_backmain_dongci") == 0) && module_id == S5K3L6_BACKMAIN_TS_MODULE_ID)
-   {
-      match_result = true;
-      pr_info("match sensor is s5k3l6_backmain_ts\n");
-   }
-   else
-   {
-      match_result = false;
-      pr_err("S5K3L6 find camera error");
-   }
-   return match_result;
-
-}
-//-bug515614 yinjie1.wt, add,2019/12/02,86118 project camera kernel code for bring up(multi cam compatibility)
-
-//+bug515614 yinjie1.wt, add,2019/12/02,86118 project camera kernel code for bring up
-#ifdef HI1336_BACKMAIN_MATCH_MODULE_INFO
-#define HI1336_ID_REG_ADDR                                       0x0001
-#define HI1336_BACKMAIN_TXD_MODULE_ID             0x19
-#define HI1336_BACKMAIN_TRULY_MODULE_ID         0x06
-
-int hi1336_eeprom_read_info_match_sensor(struct msm_sensor_ctrl_t * s_ctrl)
-{
-   uint16_t module_id = 0;
-   int match_result;
-   int rc;
-
-   rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_read((s_ctrl->sensor_i2c_client), HI1336_ID_REG_ADDR, &module_id, 1);
-   pr_info("hi1336 module id is : %d\n", module_id);
-   if((strcmp(s_ctrl->sensordata->sensor_name, "hi1336_backmain_TXD") == 0) && module_id == HI1336_BACKMAIN_TXD_MODULE_ID)
-   {
-      match_result = true;
-      pr_info("match sensor is hi1336_backmain_TXD\n");
-   }
-   else if((strcmp(s_ctrl->sensordata->sensor_name, "hi1336_backmain3_truly") == 0) && module_id == HI1336_BACKMAIN_TRULY_MODULE_ID)
-   {
-      match_result = true;
-      pr_info("match sensor is hi1336_backmain3_truly\n");
-   }
-   else
-   {
-      match_result = false;
-      pr_err("hi1336 find camera error");
-   }
-   return match_result;
-
-}
-#endif
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up
-
 /* static function definition */
 int32_t msm_sensor_driver_probe(void *setting,
 	struct msm_sensor_info_t *probed_info, char *entity_name)
 {
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up
-	uint16_t s5k3l6_addr_temp = 0x00;
-
-#ifdef HI1336_BACKMAIN_MATCH_MODULE_INFO
-	uint16_t hi1336_addr_temp = 0x00;
-#endif
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up
-
-	int32_t gpio_value =0;//bug 601075,jiaozhibin,add, 2020/11/21,P81081DA7 project camera kernel code for gc2375h_lhyx bring up
-
 	int32_t                              rc = 0;
 	struct msm_sensor_ctrl_t            *s_ctrl = NULL;
 	struct msm_camera_cci_client        *cci_client = NULL;
@@ -1038,7 +763,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	/* Validate input parameters */
 	if (!setting) {
-		pr_err("failed: slave_info %pK", setting);
+		pr_err("failed: slave_info %pK\n", setting);
 		return -EINVAL;
 	}
 
@@ -1058,7 +783,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 		}
 		if (copy_from_user(slave_info32, (void __user *)setting,
 			sizeof(*slave_info32))) {
-			pr_err("failed: copy_from_user");
+			pr_err("failed: copy_from_user\n");
 			rc = -EFAULT;
 			kfree(slave_info32);
 			goto free_slave_info;
@@ -1112,18 +837,20 @@ int32_t msm_sensor_driver_probe(void *setting,
 					(struct msm_camera_i2c_reg_array)),
 					GFP_KERNEL);
 			if (!reg_setting) {
+				kfree(slave_info32);
 				rc = -ENOMEM;
 				goto free_slave_info;
 			}
 			if (copy_from_user(reg_setting,
 				(void __user *)
-				compat_ptr(slave_info32->sensor_id_info.
-				setting.reg_setting),
+				compat_ptr(slave_info32->sensor_id_info
+				.setting.reg_setting),
 				slave_info->sensor_id_info.setting.size *
 				sizeof(struct msm_camera_i2c_reg_array))) {
 				pr_err("%s:%d: sensor id info copy failed\n",
 					__func__, __LINE__);
 				kfree(reg_setting);
+				kfree(slave_info32);
 				rc = -EFAULT;
 				goto free_slave_info;
 			}
@@ -1141,14 +868,14 @@ int32_t msm_sensor_driver_probe(void *setting,
 			slave_info32->power_setting_array.size_down;
 
 		slave_info->power_setting_array.power_down_setting =
-			(__force struct msm_sensor_power_setting *)
-			(compat_ptr(slave_info32->
-			power_setting_array.power_down_setting));
+			(struct msm_sensor_power_setting *)
+			(compat_ptr(
+			slave_info32->power_setting_array.power_down_setting));
 
 		slave_info->power_setting_array.power_setting =
-			(__force struct msm_sensor_power_setting *)
-			(compat_ptr(slave_info32->
-			power_setting_array.power_setting));
+			(struct msm_sensor_power_setting *)
+			(compat_ptr(
+			slave_info32->power_setting_array.power_setting));
 
 		slave_info->sensor_init_params =
 			slave_info32->sensor_init_params;
@@ -1162,7 +889,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 	{
 		if (copy_from_user(slave_info,
 			(void __user *)setting, sizeof(*slave_info))) {
-			pr_err("failed: copy_from_user");
+			pr_err("failed: copy_from_user\n");
 			rc = -EFAULT;
 			goto free_slave_info;
 		}
@@ -1233,7 +960,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 		slave_info->bypass_video_node_creation);
 	/* Validate camera id */
 	if (slave_info->camera_id >= MAX_CAMERAS) {
-		pr_err("failed: invalid camera id %d max %d",
+		pr_err("failed: invalid camera id %d max %d\n",
 			slave_info->camera_id, MAX_CAMERAS);
 		rc = -EINVAL;
 		goto free_slave_info;
@@ -1242,7 +969,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 	/* Extract s_ctrl from camera id */
 	s_ctrl = g_sctrl[slave_info->camera_id];
 	if (!s_ctrl) {
-		pr_err("failed: s_ctrl %pK for camera_id %d", s_ctrl,
+		pr_err("failed: s_ctrl %pK for camera_id %d\n", s_ctrl,
 			slave_info->camera_id);
 		rc = -EINVAL;
 		goto free_slave_info;
@@ -1267,15 +994,14 @@ int32_t msm_sensor_driver_probe(void *setting,
 		 * probe
 		 */
 		if (slave_info->sensor_id_info.sensor_id ==
-			s_ctrl->sensordata->cam_slave_info->
-				sensor_id_info.sensor_id &&
-			!(strcmp(slave_info->sensor_name,
+			s_ctrl->sensordata->cam_slave_info->sensor_id_info
+			.sensor_id && !(strcmp(slave_info->sensor_name,
 			s_ctrl->sensordata->cam_slave_info->sensor_name))) {
 			pr_err("slot%d: sensor name: %s sensor id%d already probed\n",
 				slave_info->camera_id,
 				slave_info->sensor_name,
-				s_ctrl->sensordata->cam_slave_info->
-					sensor_id_info.sensor_id);
+				s_ctrl->sensordata->cam_slave_info
+				->sensor_id_info.sensor_id);
 			msm_sensor_fill_sensor_info(s_ctrl,
 				probed_info, entity_name);
 		} else
@@ -1295,7 +1021,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 	rc = msm_sensor_get_power_settings(setting, slave_info,
 		&s_ctrl->sensordata->power_info);
 	if (rc < 0) {
-		pr_err("failed");
+		pr_err("failed\n");
 		goto free_slave_info;
 	}
 
@@ -1316,7 +1042,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	/* Fill CCI master, slave address and CCI default params */
 	if (!s_ctrl->sensor_i2c_client) {
-		pr_err("failed: sensor_i2c_client %pK",
+		pr_err("failed: sensor_i2c_client %pK\n",
 			s_ctrl->sensor_i2c_client);
 		rc = -EINVAL;
 		goto free_camera_info;
@@ -1329,7 +1055,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	cci_client = s_ctrl->sensor_i2c_client->cci_client;
 	if (!cci_client) {
-		pr_err("failed: cci_client %pK", cci_client);
+		pr_err("failed: cci_client %pK\n", cci_client);
 		goto free_camera_info;
 	}
 	cci_client->cci_i2c_master = s_ctrl->cci_i2c_master;
@@ -1345,7 +1071,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 		s_ctrl->sensordata->power_info.power_setting,
 		s_ctrl->sensordata->power_info.power_setting_size);
 	if (rc < 0) {
-		pr_err("failed: msm_camera_get_dt_power_setting_data rc %d",
+		pr_err("failed: msm_camera_get_dt_power_setting_data rc %d\n",
 			rc);
 		goto free_camera_info;
 	}
@@ -1357,7 +1083,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 		s_ctrl->sensordata->power_info.power_down_setting,
 		s_ctrl->sensordata->power_info.power_down_setting_size);
 	if (rc < 0) {
-		pr_err("failed: msm_camera_fill_vreg_params for PDOWN rc %d",
+		pr_err("failed: msm_camera_fill_vreg_params for PDOWN rc %d\n",
 			rc);
 		goto free_camera_info;
 	}
@@ -1408,78 +1134,11 @@ CSID_TG:
 	/* Power up and probe sensor */
 	rc = s_ctrl->func_tbl->sensor_power_up(s_ctrl);
 	if (rc < 0) {
-		pr_err("%s power up failed", slave_info->sensor_name);
+		pr_err("%s power up failed\n", slave_info->sensor_name);
 		goto free_camera_info;
 	}
 
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up
-#ifdef HI1336_BACKMAIN_MATCH_MODULE_INFO
-      if(strcmp(slave_info->sensor_name, "hi1336_backmain_TXD") == 0 || strcmp(slave_info->sensor_name, "hi1336_backmain3_truly") == 0)//back main
-      {
-          hi1336_addr_temp = cci_client->sid;
-          cci_client->sid = 0xA0 >> 1;
-          if(hi1336_eeprom_read_info_match_sensor(s_ctrl) == false)
-          {
-                cci_client->sid = hi1336_addr_temp;
-                pr_err("%s hi1336  match  failed", slave_info->sensor_name);
-                goto camera_power_down;
-              }
-          cci_client->sid = hi1336_addr_temp;
-      }
-#endif
-      if(strcmp(slave_info->sensor_name, "hi846_front_shinetech") == 0 || strcmp(slave_info->sensor_name, "hi846_front_txd") == 0
-         ||strcmp(s_ctrl->sensordata->sensor_name, "hi846_wide_truly") == 0 || strcmp(s_ctrl->sensordata->sensor_name, "hi846_wide_shinetech") == 0)//front
-      {
-          if(hi846_insensor_read_otp_info_match_sensor(s_ctrl) == false)
-          {
-                pr_err("%s hi846  match  failed", slave_info->sensor_name);
-                goto camera_power_down;
-          }
-      }
-//+bug515614 yinjie1.wt, add,2019/12/02,86118 project camera kernel code for bring up(multi cam compatibility)
-      if(strcmp(slave_info->sensor_name, "s5k3l6_backmain_holitech") == 0 || strcmp(slave_info->sensor_name, "s5k3l6_backmain_dongci") == 0)   //back main 
-      {
-          s5k3l6_addr_temp = cci_client->sid;
-          cci_client->sid = 0xA0 >> 1;
-          if(s5k3l6_eeprom_read_info_match_sensor(s_ctrl) == false)
-          {
-                cci_client->sid = s5k3l6_addr_temp;
-                pr_err("%s s5k3l6  match  failed", slave_info->sensor_name);
-                goto camera_power_down;
-          }
-          cci_client->sid = s5k3l6_addr_temp;
-      }
-//-bug515614 yinjie1.wt, add,2019/12/02,86118 project camera kernel code for bring up(multi cam compatibility)
-      if(strcmp(slave_info->sensor_name, "gc5035_depth_lce") == 0 || strcmp(slave_info->sensor_name, "gc5035_depth_holitech") == 0)   //back main 
-      {
-            uint8_t addr_temp = s_ctrl->sensor_i2c_client->addr_type;
-            if(gc5035_insensor_read_otp_info_match_sensor(s_ctrl) == false)
-            {
-                pr_err("%s gc5035  match  failed", slave_info->sensor_name);
-                s_ctrl->sensor_i2c_client->addr_type = addr_temp;
-                goto camera_power_down;
-            }
-            s_ctrl->sensor_i2c_client->addr_type = addr_temp;
-      }
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up
-
-      //++bug 601075,jiaozhibin.wt,add, 2020.11.20,P81081DA5 project camera kernel code for gc2375h_lhyx bring up
-      if(strcmp(slave_info->sensor_name, "gc2375h_lhyx") == 0 || strcmp(slave_info->sensor_name, "gc2375h") == 0)//n8 front
-      {
-            gpio_value = gpio_get_value(35);
-            pr_err("gpio35_value = %d  ",gpio_value);//bug 621294,jiaozhibin.wt,modify,2021/01/21,S86117 project for fix null pointer dereference
-            if(gpio_value ==0 && strcmp(slave_info->sensor_name, "gc2375h") == 0)
-                pr_err("gc2375h success");
-            if(gpio_value ==1 && strcmp(slave_info->sensor_name, "gc2375h_lhyx") == 0)
-                pr_err("gc2375h_lhyx success");
-            if(gpio_value ==1 && strcmp(slave_info->sensor_name, "gc2375h") == 0)
-                goto camera_power_down;
-            if(gpio_value ==0 && strcmp(slave_info->sensor_name, "gc2375h_lhyx") == 0)
-                goto camera_power_down;
-      }
-      //--bug 601075,jiaozhibin.wt,add, 2020.11.20,P81081DA5 project camera kernel code for gc2375h_lhyx bring up
-
-	pr_err("%s probe succeeded", slave_info->sensor_name);
+	pr_err("%s probe succeeded\n", slave_info->sensor_name);
 
 	s_ctrl->bypass_video_node_creation =
 		slave_info->bypass_video_node_creation;
@@ -1494,7 +1153,7 @@ CSID_TG:
 	else
 		rc = msm_sensor_driver_create_i2c_v4l_subdev(s_ctrl);
 	if (rc < 0) {
-		pr_err("failed: camera creat v4l2 rc %d", rc);
+		pr_err("failed: camera creat v4l2 rc %d\n", rc);
 		goto camera_power_down;
 	}
 
@@ -1505,12 +1164,12 @@ CSID_TG:
 		slave_info,
 		s_ctrl->sensordata->sensor_info);
 	if (rc < 0) {
-		pr_err("%s Fill slave info failed", slave_info->sensor_name);
+		pr_err("%s Fill slave info failed\n", slave_info->sensor_name);
 		goto free_camera_info;
 	}
 	rc = msm_sensor_validate_slave_info(s_ctrl->sensordata->sensor_info);
 	if (rc < 0) {
-		pr_err("%s Validate slave info failed",
+		pr_err("%s Validate slave info failed\n",
 			slave_info->sensor_name);
 		goto free_camera_info;
 	}
@@ -1518,8 +1177,8 @@ CSID_TG:
 	is_yuv = (slave_info->output_format == MSM_SENSOR_YCBCR) ? 1 : 0;
 	mount_pos = ((s_ctrl->is_secure & 0x1) << 26) | is_yuv << 25 |
 		(s_ctrl->sensordata->sensor_info->position << 16) |
-		((s_ctrl->sensordata->
-		sensor_info->sensor_mount_angle / 90) << 8);
+		((s_ctrl->sensordata->sensor_info->sensor_mount_angle / 90) <<
+		8);
 
 	s_ctrl->msm_sd.sd.entity.flags = mount_pos | MEDIA_ENT_FL_DEFAULT;
 
@@ -1528,37 +1187,6 @@ CSID_TG:
 
 	msm_sensor_fill_sensor_info(s_ctrl, probed_info, entity_name);
 
-//++bug601075 jiaozhibin.wt, add,2020/11/23,P81081DA7 project camera kernel code for bring up(add hardware info.)
-      msm_sensor_set_info((slave_info->camera_id),(void*)slave_info->sensor_name);
-      if (!strcmp(probed_info->sensor_name,"hi846")){
-        hardwareinfo_set_prop(HARDWARE_BACK_CAM,"hi846");
-        hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,"tongxingda");
-      } else if (!strcmp(probed_info->sensor_name,"gc2375h")){
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM,"gc2375h");
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,"qunhui");
-      }else if (!strcmp(probed_info->sensor_name,"gc2375a")){
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM,"gc2375a");
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,"lianheyx");
-      }else if (!strcmp(probed_info->sensor_name,"gc8034")){
-        hardwareinfo_set_prop(HARDWARE_BACK_CAM,"gc8034");
-        hardwareinfo_set_prop(HARDWARE_BACK_CAM_MOUDULE_ID,"qunhui");
-      //+bug 538241,huangguoyong.wt,2020.05.28,add hardware info
-      }else if (!strcmp(probed_info->sensor_name,"hi259")){
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM,"hi259");
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,"qunhui");
-      //-bug 538241,huangguoyong.wt,2020.05.28,add hardware info
-      //+bug 515614,huangguoyong,add, 2020.08.26,N8 project camera kernel code for gc2375h_lhyx bring up
-      }else if (!strcmp(probed_info->sensor_name,"gc2375h_lhyx")){
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM,"gc2375h_lhyx");
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,"lianheyx");
-      //-bug 515614,huangguoyong,add, 2020.08.26,N8 project camera kernel code for gc2375h_lhyx bring up
-      //+bug 515614,huangguoyong,add, 2020.08.31,N8 project camera kernel code for bf2253L bring up
-      }else if (!strcmp(probed_info->sensor_name,"bf2253L")){
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM,"bf2253L");
-        hardwareinfo_set_prop(HARDWARE_FRONT_CAM_MOUDULE_ID,"lianheyx_biyadi");
-      }
-      //-bug 515614,huangguoyong,add, 2020.08.31,N8 project camera kernel code for bf2253L bring up
-//--bug601075 jiaozhibin.wt, add,2020/11/23,P81081DA7 project camera kernel code for bring up(add hardware info.)
 	/*
 	 * Set probe succeeded flag to 1 so that no other camera shall
 	 * probed on this slot
@@ -1595,21 +1223,22 @@ static int32_t msm_sensor_driver_get_dt_data(struct msm_sensor_ctrl_t *s_ctrl)
 	 */
 	rc = of_property_read_u32(of_node, "cell-index", &cell_id);
 	if (rc < 0) {
-		pr_err("failed: cell-index rc %d", rc);
+		pr_err("failed: cell-index rc %d\n", rc);
 		goto FREE_SENSOR_DATA;
 	}
 	s_ctrl->id = cell_id;
 
 	/* Validate cell_id */
 	if (cell_id >= MAX_CAMERAS) {
-		pr_err("failed: invalid cell_id %d", cell_id);
+		pr_err("failed: invalid cell_id %d\n", cell_id);
 		rc = -EINVAL;
 		goto FREE_SENSOR_DATA;
 	}
 
 	/* Check whether g_sctrl is already filled for this cell_id */
 	if (g_sctrl[cell_id]) {
-		pr_err("failed: sctrl already filled for cell_id %d", cell_id);
+		pr_err("failed: sctrl already filled for cell_id %d\n",
+			cell_id);
 		rc = -EINVAL;
 		goto FREE_SENSOR_DATA;
 	}
@@ -1646,7 +1275,7 @@ static int32_t msm_sensor_driver_get_dt_data(struct msm_sensor_ctrl_t *s_ctrl)
 	/* Read subdev info */
 	rc = msm_sensor_get_sub_module_index(of_node, &sensordata->sensor_info);
 	if (rc < 0) {
-		pr_err("failed");
+		pr_err("failed\n");
 		goto FREE_SENSOR_DATA;
 	}
 
@@ -1655,7 +1284,7 @@ static int32_t msm_sensor_driver_get_dt_data(struct msm_sensor_ctrl_t *s_ctrl)
 		&sensordata->power_info.cam_vreg,
 		&sensordata->power_info.num_vreg);
 	if (rc < 0) {
-		pr_err("failed: msm_camera_get_dt_vreg_data rc %d", rc);
+		pr_err("failed: msm_camera_get_dt_vreg_data rc %d\n", rc);
 		goto FREE_SUB_MODULE_DATA;
 	}
 
@@ -1663,7 +1292,7 @@ static int32_t msm_sensor_driver_get_dt_data(struct msm_sensor_ctrl_t *s_ctrl)
 	rc = msm_sensor_driver_get_gpio_data
 		(&(sensordata->power_info.gpio_conf), of_node);
 	if (rc < 0) {
-		pr_err("failed: msm_sensor_driver_get_gpio_data rc %d", rc);
+		pr_err("failed: msm_sensor_driver_get_gpio_data rc %d\n", rc);
 		goto FREE_VREG_DATA;
 	}
 
@@ -1757,7 +1386,7 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 	/* Parse dt information and store in sensor control structure */
 	rc = msm_sensor_driver_get_dt_data(s_ctrl);
 	if (rc < 0) {
-		pr_err("failed: rc %d", rc);
+		pr_err("failed: rc %d\n", rc);
 		goto FREE_MUTEX;
 	}
 
@@ -1772,7 +1401,7 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 	/* Initialize default parameters */
 	rc = msm_sensor_init_default_params(s_ctrl);
 	if (rc < 0) {
-		pr_err("failed: msm_sensor_init_default_params rc %d", rc);
+		pr_err("failed: msm_sensor_init_default_params rc %d\n", rc);
 		goto FREE_DT_DATA;
 	}
 
@@ -1794,24 +1423,7 @@ FREE_SENSOR_I2C_CLIENT:
 	kfree(s_ctrl->sensor_i2c_client);
 	return rc;
 }
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
-#ifdef samsung_dcam_cal
-static ssize_t show_dcam_cal(struct device *dev, struct device_attribute *attr, char *buf)
-{
-	//int buf_size = 0;
-	printk("show_dcam_cal cam_num:%d", cam_num);
-	if(cam_num == 1)
-		return snprintf(buf, PAGE_SIZE, "%s\n","1");
-	else if(cam_num == 2)
-		return snprintf(buf, PAGE_SIZE, "%s\n","2");
-	else if(cam_num == 3)
-		return snprintf(buf, PAGE_SIZE, "%s\n","3");
-	else
-		return snprintf(buf, PAGE_SIZE, "%s\n","0");
-}
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
-static DEVICE_ATTR(dcam_cal, 0664, show_dcam_cal, NULL);
-#endif
+
 static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 {
 	int32_t rc = 0;
@@ -1833,7 +1445,7 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 
 	rc = msm_sensor_driver_parse(s_ctrl);
 	if (rc < 0) {
-		pr_err("failed: msm_sensor_driver_parse rc %d", rc);
+		pr_err("failed: msm_sensor_driver_parse rc %d\n", rc);
 		goto FREE_S_CTRL;
 	}
 
@@ -1843,7 +1455,7 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 		&s_ctrl->sensordata->power_info.clk_ptr,
 		&s_ctrl->sensordata->power_info.clk_info_size);
 	if (rc < 0) {
-		pr_err("failed: msm_camera_get_clk_info rc %d", rc);
+		pr_err("failed: msm_camera_get_clk_info rc %d\n", rc);
 		goto FREE_S_CTRL;
 	}
 
@@ -1864,7 +1476,7 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 	int32_t rc = 0;
 	struct msm_sensor_ctrl_t *s_ctrl;
 
-	CDBG("\n\nEnter: msm_sensor_driver_i2c_probe");
+	CDBG("%s : Enter\n", __func__);
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
 		pr_err("%s %s i2c_check_functionality failed\n",
 			__func__, client->name);
@@ -1885,7 +1497,7 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 
 	rc = msm_sensor_driver_parse(s_ctrl);
 	if (rc < 0) {
-		pr_err("failed: msm_sensor_driver_parse rc %d", rc);
+		pr_err("failed: msm_sensor_driver_parse rc %d\n", rc);
 		goto FREE_S_CTRL;
 	}
 
@@ -1900,7 +1512,7 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 			&s_ctrl->sensordata->power_info.clk_ptr,
 			&s_ctrl->sensordata->power_info.clk_info_size);
 		if (rc < 0) {
-			pr_err("failed: msm_camera_i2c_dev_get_clk_info rc %d",
+			pr_err("failed: msm_camera_i2c_dev_get_clk_info rc %d\n",
 				rc);
 			goto FREE_S_CTRL;
 		}
@@ -1944,54 +1556,19 @@ static struct i2c_driver msm_sensor_driver_i2c = {
 		.name = SENSOR_DRIVER_I2C,
 	},
 };
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
-#ifdef samsung_dcam_cal
-int samsung_dcam_cal_node_create(void)
-{
-	int32_t rc_1 = 0;
-	struct device *dcam_device;
 
-	dcam_class = class_create(THIS_MODULE, "dcam");
-	//if (IS_ERR(dcam_class))
-		pr_err("kzalloc for tp_gesture_device failed!\n");
-
-    dcam_device = kzalloc(sizeof(struct device), GFP_KERNEL);
-
-    if (!dcam_device) {
-    	pr_err("kzalloc for tp_gesture_device failed!\n");
-     //   return -ENOMEM;
-    }
-    dcam_device = device_create(dcam_class, NULL, 0, NULL, "dcam_cal");
-    if (rc_1){
-        pr_err("device_register for tp_gesture failed!\n");
-    }
-	rc_1 = device_create_file(dcam_device, &dev_attr_dcam_cal);
-    if (rc_1 < 0){
-        pr_err("failed: dual camera sys");
-        kfree(dcam_device);//bug 621371,jiaozhibin.wt,add,2021/01/19,86116 project fix resource leak
-    }
-    return rc_1;
-
-}
-#endif
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
 static int __init msm_sensor_driver_init(void)
 {
 	int32_t rc = 0;
-//+bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
-#ifdef samsung_dcam_cal
-	int32_t ret = 0;
-	ret = samsung_dcam_cal_node_create();
-#endif
-//-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
+
 	CDBG("%s Enter\n", __func__);
 	rc = platform_driver_register(&msm_sensor_platform_driver);
 	if (rc)
-		pr_err("%s platform_driver_register failed rc = %d",
+		pr_err("%s platform_driver_register failed rc = %d\n",
 			__func__, rc);
 	rc = i2c_add_driver(&msm_sensor_driver_i2c);
 	if (rc)
-		pr_err("%s i2c_add_driver failed rc = %d",  __func__, rc);
+		pr_err("%s i2c_add_driver failed rc = %d\n",  __func__, rc);
 
 	return rc;
 }

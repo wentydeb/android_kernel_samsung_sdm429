@@ -1,13 +1,6 @@
-/* Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/bitops.h>
@@ -200,14 +193,14 @@ int __ipa_generate_rt_hw_rule_v2_5(enum ipa_ip_type ip,
 
 		proc_ctx = (entry->proc_ctx) ? : entry->hdr->proc_ctx;
 		rule_hdr->u.hdr_v2_5.system = !ipa_ctx->hdr_proc_ctx_tbl_lcl;
-		BUG_ON(proc_ctx->offset_entry->offset & 31);
+		ipa_assert_on(proc_ctx->offset_entry->offset & 31);
 		rule_hdr->u.hdr_v2_5.proc_ctx = 1;
 		rule_hdr->u.hdr_v2_5.hdr_offset =
 			(proc_ctx->offset_entry->offset +
 			ipa_ctx->hdr_proc_ctx_tbl.start_offset) >> 5;
 	} else if (entry->hdr) {
 		rule_hdr->u.hdr_v2_5.system = !ipa_ctx->hdr_tbl_lcl;
-		BUG_ON(entry->hdr->offset_entry->offset & 3);
+		ipa_assert_on(entry->hdr->offset_entry->offset & 3);
 		rule_hdr->u.hdr_v2_5.proc_ctx = 0;
 		rule_hdr->u.hdr_v2_5.hdr_offset =
 				entry->hdr->offset_entry->offset >> 2;
@@ -489,14 +482,12 @@ static int ipa_generate_rt_hw_tbl_v1_1(enum ipa_ip_type ip,
 		IPAERR("rt tbl empty ip=%d\n", ip);
 		goto error;
 	}
-	mem->base = dma_alloc_coherent(ipa_ctx->pdev, mem->size,
+	mem->base = dma_zalloc_coherent(ipa_ctx->pdev, mem->size,
 			&mem->phys_base, GFP_KERNEL);
 	if (!mem->base) {
 		IPAERR("fail to alloc DMA buff of size %d\n", mem->size);
 		goto error;
 	}
-
-	memset(mem->base, 0, mem->size);
 
 	/* build the rt tbl in the DMA buffer to submit to IPA HW */
 	base = hdr = (u8 *)mem->base;
@@ -700,14 +691,13 @@ static int ipa_generate_rt_hw_tbl_v2(enum ipa_ip_type ip,
 				~IPA_RT_TABLE_MEMORY_ALLIGNMENT;
 
 	if (mem->size > 0) {
-		mem->base = dma_alloc_coherent(ipa_ctx->pdev, mem->size,
+		mem->base = dma_zalloc_coherent(ipa_ctx->pdev, mem->size,
 				&mem->phys_base, GFP_KERNEL);
 		if (!mem->base) {
 			IPAERR("fail to alloc DMA buff of size %d\n",
 					mem->size);
 			goto base_err;
 		}
-		memset(mem->base, 0, mem->size);
 	}
 
 	/* build the rt tbl in the DMA buffer to submit to IPA HW */
@@ -1087,10 +1077,7 @@ static int __ipa_add_rt_rule(enum ipa_ip_type ip, const char *name,
 		list_add_tail(&entry->link, &tbl->head_rt_rule_list);
 	else
 		list_add(&entry->link, &tbl->head_rt_rule_list);
-	if (tbl->rule_cnt < IPA_RULE_CNT_MAX)
-		tbl->rule_cnt++;
-	else
-		return -EINVAL;
+	tbl->rule_cnt++;
 	if (entry->hdr)
 		entry->hdr->ref_cnt++;
 	else if (entry->proc_ctx)
@@ -1418,7 +1405,7 @@ int ipa2_reset_rt(enum ipa_ip_type ip, bool user_only)
 					if (!hdr_proc_entry ||
 						hdr_proc_entry->cookie !=
 						IPA_PROC_HDR_COOKIE) {
-					IPAERR_RL(
+						IPAERR_RL(
 						"Proc entry already deleted\n");
 						mutex_unlock(&ipa_ctx->lock);
 						return -EINVAL;

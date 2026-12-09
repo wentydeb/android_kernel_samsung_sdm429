@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+/*
+ * Copyright (c) 2019-2020, The Linux Foundation. All rights reserved.
+ */
 #ifndef __MSM_VIDC_H__
 #define __MSM_VIDC_H__
 
@@ -7,6 +11,27 @@
 #define MSM_VIDC_HAL_INTERLACE_COLOR_FORMAT_NV12_UBWC	0x8002
 #define MSM_VIDC_4x_1 0x1
 #define MSM_VIDC_EXTRADATA_FRAME_QP_ADV 0x1
+
+
+static inline unsigned int VENUS_EXTRADATA_SIZE(int width, int height)
+{
+	(void)height;
+	(void)width;
+	/*
+	 * In the future, calculate the size based on the w/h but just
+	 * hardcode it for now since 16K satisfies all current usecases.
+	 */
+	return 16 * 1024;
+}
+
+#define V4L2_CID_MPEG_VIDC_VIDEO_IDR_PERIOD   (V4L2_CID_MPEG_MSM_VIDC_BASE+5)
+
+#define V4L2_CID_MPEG_VIDC_VIDEO_STREAM_OUTPUT_MODE \
+		(V4L2_CID_MPEG_MSM_VIDC_BASE + 22)
+enum v4l2_mpeg_vidc_video_decoder_multi_stream {
+	V4L2_CID_MPEG_VIDC_VIDEO_STREAM_OUTPUT_PRIMARY = 0,
+	V4L2_CID_MPEG_VIDC_VIDEO_STREAM_OUTPUT_SECONDARY = 1,
+};
 
 struct msm_vidc_extradata_header {
 	unsigned int size;
@@ -207,14 +232,6 @@ struct msm_vidc_roi_qp_payload {
 	unsigned int data[1];
 };
 
-struct msm_vidc_ipb_roi_qp_payload {
-	signed int nUpperQpOffset[3];
-	signed int nLowerQpOffset[3];
-	unsigned int b_roi_info;
-	int mbi_info_size;
-	unsigned int data[1];
-};
-
 struct msm_vidc_mastering_display_colour_sei_payload {
 	unsigned int nDisplayPrimariesX[3];
 	unsigned int nDisplayPrimariesY[3];
@@ -263,7 +280,6 @@ enum msm_vidc_extradata_type {
 	MSM_VIDC_EXTRADATA_FRAME_BITS_INFO = 0x00000010,
 	MSM_VIDC_EXTRADATA_VQZIP_SEI = 0x00000011,
 	MSM_VIDC_EXTRADATA_ROI_QP = 0x00000013,
-	MSM_VIDC_EXTRADATA_IPB_ROI_QP = 0x0000001A,
 #define MSM_VIDC_EXTRADATA_VPX_COLORSPACE_INFO \
 	MSM_VIDC_EXTRADATA_VPX_COLORSPACE_INFO
 	MSM_VIDC_EXTRADATA_VPX_COLORSPACE_INFO = 0x00000014,

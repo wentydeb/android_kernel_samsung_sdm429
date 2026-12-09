@@ -1,13 +1,6 @@
-/* Copyright (c) 2013-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2018, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/slab.h>
@@ -312,7 +305,6 @@ static int ipa_rm_resource_producer_create(struct ipa_rm_resource **resource,
 
 	*producer = kzalloc(sizeof(**producer), GFP_ATOMIC);
 	if (*producer == NULL) {
-		IPA_RM_ERR("no mem\n");
 		result = -ENOMEM;
 		goto bail;
 	}
@@ -361,7 +353,6 @@ static int ipa_rm_resource_consumer_create(struct ipa_rm_resource **resource,
 
 	*consumer = kzalloc(sizeof(**consumer), GFP_ATOMIC);
 	if (*consumer == NULL) {
-		IPA_RM_ERR("no mem\n");
 		result = -ENOMEM;
 		goto bail;
 	}
@@ -417,7 +408,7 @@ int ipa_rm_resource_create(
 			goto bail;
 		}
 	} else {
-		IPA_RM_ERR("invalied resource\n");
+		IPA_RM_ERR("invalid resource\n");
 		result = -EPERM;
 		goto bail;
 	}
@@ -460,8 +451,7 @@ int ipa_rm_resource_delete(struct ipa_rm_resource *resource)
 		return -EINVAL;
 	}
 
-	IPA_RM_DBG("ipa_rm_resource_delete ENTER with resource %d\n",
-					resource->name);
+	IPA_RM_DBG("ENTER with resource %d\n", resource->name);
 	if (resource->type == IPA_RM_PRODUCER) {
 		if (resource->peers_list) {
 			list_size = ipa_rm_peers_list_get_size(
@@ -555,7 +545,6 @@ int ipa_rm_resource_producer_register(struct ipa_rm_resource_prod *producer,
 
 	reg_info = kzalloc(sizeof(*reg_info), GFP_ATOMIC);
 	if (reg_info == NULL) {
-		IPA_RM_ERR("no mem\n");
 		result = -ENOMEM;
 		goto bail;
 	}
@@ -1127,7 +1116,8 @@ int ipa_rm_resource_set_perf_profile(struct ipa_rm_resource *resource,
 int ipa_rm_resource_producer_print_stat(
 				struct ipa_rm_resource *resource,
 				char *buf,
-				int size){
+				int size)
+{
 
 	int i;
 	int nbytes;

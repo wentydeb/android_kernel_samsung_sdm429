@@ -1,13 +1,6 @@
-/* Copyright (c) 2011-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2011-2021, The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt) "subsys-restart: %s(): " fmt, __func__
@@ -29,15 +22,15 @@
 #include <linux/device.h>
 #include <linux/idr.h>
 #include <linux/interrupt.h>
-#include <linux/of_gpio.h>
 #include <linux/cdev.h>
 #include <linux/platform_device.h>
 #include <soc/qcom/subsystem_restart.h>
 #include <soc/qcom/subsystem_notif.h>
 #include <soc/qcom/sysmon.h>
 #include <trace/events/trace_msm_pil_event.h>
-
-#include <linux/sec_debug.h>
+#include <linux/soc/qcom/smem_state.h>
+#include <linux/of_irq.h>
+#include <linux/of.h>
 #include <asm/current.h>
 #include <linux/timer.h>
 
@@ -51,29 +44,9 @@ module_param(disable_restart_work, uint, 0644);
 static int enable_debug;
 module_param(enable_debug, int, 0644);
 
-static bool silent_ssr;
-
 /* The maximum shutdown timeout is the product of MAX_LOOPS and DELAY_MS. */
 #define SHUTDOWN_ACK_MAX_LOOPS	100
 #define SHUTDOWN_ACK_DELAY_MS	100
-
-#ifdef CONFIG_SEC_DEBUG
-#define DELAY_RESET_SOC			(IS_ENABLED(CONFIG_DIAG_CHAR) ? \
-					 msecs_to_jiffies(300) : 0)
-#define SEC_INIT_WORK(_w, _h)		INIT_DELAYED_WORK(_w, _h)
-#define sec_schedule_work(_w)		schedule_delayed_work(_w, \
-						DELAY_RESET_SOC)
-#define sec_to_work(_w)			to_delayed_work(_w)
-#define sec_work_struct delayed_work
-
-#else /* CONFIG_SEC_DEBUG */
-
-#define SEC_INIT_WORK(_w, _h)		INIT_WORK(_w, _h)
-#define sec_schedule_work(_w)		schedule_work(_w)
-#define sec_to_work(_w)			(_w)
-#define sec_work_struct work_struct
-
-#endif /* CONFIG_SEC_DEBUG */
 
 #ifdef CONFIG_SETUP_SSR_NOTIF_TIMEOUTS
 /* Timeout used for detection of notification hangs. In seconds.*/
@@ -208,12 +181,13 @@ struct restart_log {
 struct subsys_device {
 	struct subsys_desc *desc;
 	struct work_struct work;
-	struct wakeup_source ssr_wlock;
+	struct wakeup_source *ssr_wlock;
 	char wlname[64];
-	struct sec_work_struct device_restart_work;
+	struct work_struct device_restart_work;
 	struct subsys_tracking track;
 
 	void *notify;
+	void *early_notify;
 	struct device dev;
 	struct module *owner;
 	int count;
@@ -225,6 +199,7 @@ struct subsys_device {
 	struct cdev char_dev;
 	dev_t dev_no;
 	struct completion err_ready;
+	struct completion shutdown_ack;
 	enum crash_status crashed;
 	int notif_state;
 	struct list_head list;
@@ -238,6 +213,11 @@ static struct subsys_device *to_subsys(struct device *d)
 void complete_err_ready(struct subsys_device *subsys)
 {
 	complete(&subsys->err_ready);
+}
+
+void complete_shutdown_ack(struct subsys_device *subsys)
+{
+	complete(&subsys->shutdown_ack);
 }
 
 static struct subsys_tracking *subsys_get_track(struct subsys_device *subsys)
@@ -255,6 +235,7 @@ static ssize_t name_show(struct device *dev, struct device_attribute *attr,
 {
 	return snprintf(buf, PAGE_SIZE, "%s\n", to_subsys(dev)->desc->name);
 }
+static DEVICE_ATTR_RO(name);
 
 static ssize_t state_show(struct device *dev, struct device_attribute *attr,
 		char *buf)
@@ -263,12 +244,14 @@ static ssize_t state_show(struct device *dev, struct device_attribute *attr,
 
 	return snprintf(buf, PAGE_SIZE, "%s\n", subsys_states[state]);
 }
+static DEVICE_ATTR_RO(state);
 
 static ssize_t crash_count_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%d\n", to_subsys(dev)->crash_count);
 }
+static DEVICE_ATTR_RO(crash_count);
 
 static ssize_t
 restart_level_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -291,11 +274,14 @@ static ssize_t restart_level_store(struct device *dev,
 
 	for (i = 0; i < ARRAY_SIZE(restart_levels); i++)
 		if (!strncasecmp(buf, restart_levels[i], count)) {
+			pil_ipc("[%s]: change restart level to %d\n",
+				subsys->desc->name, i);
 			subsys->restart_level = i;
 			return orig_count;
 		}
 	return -EPERM;
 }
+static DEVICE_ATTR_RW(restart_level);
 
 static ssize_t firmware_name_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
@@ -322,6 +308,7 @@ static ssize_t firmware_name_store(struct device *dev,
 	mutex_unlock(&track->lock);
 	return orig_count;
 }
+static DEVICE_ATTR_RW(firmware_name);
 
 static ssize_t system_debug_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
@@ -355,6 +342,7 @@ static ssize_t system_debug_store(struct device *dev,
 		return -EPERM;
 	return orig_count;
 }
+static DEVICE_ATTR_RW(system_debug);
 
 int subsys_get_restart_level(struct subsys_device *dev)
 {
@@ -391,19 +379,21 @@ void subsys_default_online(struct subsys_device *dev)
 }
 EXPORT_SYMBOL(subsys_default_online);
 
-static struct device_attribute subsys_attrs[] = {
-	__ATTR_RO(name),
-	__ATTR_RO(state),
-	__ATTR_RO(crash_count),
-	__ATTR(restart_level, 0644, restart_level_show, restart_level_store),
-	__ATTR(firmware_name, 0644, firmware_name_show, firmware_name_store),
-	__ATTR(system_debug, 0644, system_debug_show, system_debug_store),
-	__ATTR_NULL,
+static struct attribute *subsys_attrs[] = {
+	&dev_attr_name.attr,
+	&dev_attr_state.attr,
+	&dev_attr_crash_count.attr,
+	&dev_attr_restart_level.attr,
+	&dev_attr_firmware_name.attr,
+	&dev_attr_system_debug.attr,
+	NULL,
 };
+
+ATTRIBUTE_GROUPS(subsys);
 
 struct bus_type subsys_bus_type = {
 	.name		= "msm_subsys",
-	.dev_attrs	= subsys_attrs,
+	.dev_groups	= subsys_groups,
 };
 EXPORT_SYMBOL(subsys_bus_type);
 
@@ -515,21 +505,21 @@ out:
 
 static int is_ramdump_enabled(struct subsys_device *dev)
 {
-	if (dev->desc->ramdump_disable_gpio)
+	if (dev->desc->ramdump_disable_irq)
 		return !dev->desc->ramdump_disable;
 
 	return enable_ramdumps;
 }
 
 #ifdef CONFIG_SETUP_SSR_NOTIF_TIMEOUTS
-static void notif_timeout_handler(unsigned long data)
+static void notif_timeout_handler(struct timer_list *t)
 {
 	char *sysmon_msg = "Sysmon communication from %s to %s taking too long";
 	char *subsys_notif_msg = "Subsys notifier chain for %s taking too long";
 	char *sysmon_shutdwn_msg = "sysmon_send_shutdown to %s taking too long";
 	char *unknown_err_msg = "Unknown communication occurred";
 	struct subsys_notif_timeout *timeout_data =
-		(struct subsys_notif_timeout *) data;
+		from_timer(timeout_data, t, timer);
 	enum ssr_comm comm_type = timeout_data->comm_type;
 
 	switch (comm_type) {
@@ -577,7 +567,6 @@ static void _setup_timeout(struct subsys_desc *source_ss,
 		return;
 	}
 
-	timeout_data->timer.data = (unsigned long) timeout_data;
 	timeout_data->comm_type = comm_type;
 	timeout = jiffies + msecs_to_jiffies(timeout_vals[comm_type]);
 	mod_timer(&timeout_data->timer, timeout);
@@ -585,8 +574,7 @@ static void _setup_timeout(struct subsys_desc *source_ss,
 
 static void _init_subsys_timer(struct subsys_desc *subsys)
 {
-	init_timer(&subsys->timeout_data.timer);
-	subsys->timeout_data.timer.function = notif_timeout_handler;
+	timer_setup(&subsys->timeout_data.timer, notif_timeout_handler, 0);
 }
 
 #endif /* CONFIG_SETUP_SSR_NOTIF_TIMEOUTS */
@@ -612,6 +600,7 @@ static int for_each_subsys_device(struct subsys_device **list,
 		int (*fn)(struct subsys_device *, void *))
 {
 	int ret;
+
 	while (count--) {
 		struct subsys_device *dev = *list++;
 
@@ -685,6 +674,11 @@ static void enable_all_irqs(struct subsys_device *dev)
 		enable_irq(dev->desc->err_fatal_irq);
 	if (dev->desc->stop_ack_irq && dev->desc->stop_ack_handler)
 		enable_irq(dev->desc->stop_ack_irq);
+	if (dev->desc->shutdown_ack_irq && dev->desc->shutdown_ack_handler)
+		enable_irq(dev->desc->shutdown_ack_irq);
+	if (dev->desc->ramdump_disable_irq &&
+			dev->desc->ramdump_disable_handler)
+		enable_irq(dev->desc->ramdump_disable_irq);
 	if (dev->desc->generic_irq && dev->desc->generic_handler) {
 		enable_irq(dev->desc->generic_irq);
 		irq_set_irq_wake(dev->desc->generic_irq, 1);
@@ -703,6 +697,8 @@ static void disable_all_irqs(struct subsys_device *dev)
 		disable_irq(dev->desc->err_fatal_irq);
 	if (dev->desc->stop_ack_irq && dev->desc->stop_ack_handler)
 		disable_irq(dev->desc->stop_ack_irq);
+	if (dev->desc->shutdown_ack_irq && dev->desc->shutdown_ack_handler)
+		disable_irq(dev->desc->shutdown_ack_irq);
 	if (dev->desc->generic_irq && dev->desc->generic_handler) {
 		disable_irq(dev->desc->generic_irq);
 		irq_set_irq_wake(dev->desc->generic_irq, 0);
@@ -780,8 +776,9 @@ static int subsystem_powerup(struct subsys_device *dev, void *data)
 	int ret;
 
 	pr_info("[%s:%d]: Powering up %s\n", current->comm, current->pid, name);
-	init_completion(&dev->err_ready);
+	reinit_completion(&dev->err_ready);
 
+	enable_all_irqs(dev);
 	ret = dev->desc->powerup(dev->desc);
 	if (ret < 0) {
 		notify_each_subsys_device(&dev, 1, SUBSYS_POWERUP_FAILURE,
@@ -797,7 +794,6 @@ static int subsystem_powerup(struct subsys_device *dev, void *data)
 			pr_err("Powerup failure on %s\n", name);
 		return ret;
 	}
-	enable_all_irqs(dev);
 
 	ret = wait_for_err_ready(dev);
 	if (ret) {
@@ -815,14 +811,14 @@ static int subsystem_powerup(struct subsys_device *dev, void *data)
 	return 0;
 }
 
-static int __find_subsys(struct device *dev, void *data)
+static int __find_subsys_device(struct device *dev, void *data)
 {
 	struct subsys_device *subsys = to_subsys(dev);
 
 	return !strcmp(subsys->desc->name, data);
 }
 
-static struct subsys_device *find_subsys(const char *str)
+struct subsys_device *find_subsys_device(const char *str)
 {
 	struct device *dev;
 
@@ -830,9 +826,10 @@ static struct subsys_device *find_subsys(const char *str)
 		return NULL;
 
 	dev = bus_find_device(&subsys_bus_type, NULL, (void *)str,
-			__find_subsys);
+			__find_subsys_device);
 	return dev ? to_subsys(dev) : NULL;
 }
+EXPORT_SYMBOL(find_subsys_device);
 
 static int subsys_start(struct subsys_device *subsys)
 {
@@ -841,7 +838,7 @@ static int subsys_start(struct subsys_device *subsys)
 	notify_each_subsys_device(&subsys, 1, SUBSYS_BEFORE_POWERUP,
 								NULL);
 
-	init_completion(&subsys->err_ready);
+	reinit_completion(&subsys->err_ready);
 	ret = subsys->desc->powerup(subsys->desc);
 	if (ret) {
 		notify_each_subsys_device(&subsys, 1, SUBSYS_POWERUP_FAILURE,
@@ -854,7 +851,7 @@ static int subsys_start(struct subsys_device *subsys)
 		subsys_set_state(subsys, SUBSYS_ONLINE);
 		return 0;
 	}
-
+	pil_ipc("[%s]: before wait_for_err_ready\n", subsys->desc->name);
 	ret = wait_for_err_ready(subsys);
 	if (ret) {
 		/* pil-boot succeeded but we need to shutdown
@@ -870,6 +867,7 @@ static int subsys_start(struct subsys_device *subsys)
 
 	notify_each_subsys_device(&subsys, 1, SUBSYS_AFTER_POWERUP,
 								NULL);
+	pil_ipc("[%s]: exit\n", subsys->desc->name);
 	return ret;
 }
 
@@ -877,7 +875,9 @@ static void subsys_stop(struct subsys_device *subsys)
 {
 	const char *name = subsys->desc->name;
 
+	pil_ipc("[%s]: entry\n", subsys->desc->name);
 	notify_each_subsys_device(&subsys, 1, SUBSYS_BEFORE_SHUTDOWN, NULL);
+	reinit_completion(&subsys->shutdown_ack);
 	if (!of_property_read_bool(subsys->desc->dev->of_node,
 					"qcom,pil-force-shutdown")) {
 		subsys_set_state(subsys, SUBSYS_OFFLINING);
@@ -894,6 +894,7 @@ static void subsys_stop(struct subsys_device *subsys)
 	subsys_set_state(subsys, SUBSYS_OFFLINE);
 	disable_all_irqs(subsys);
 	notify_each_subsys_device(&subsys, 1, SUBSYS_AFTER_SHUTDOWN, NULL);
+	pil_ipc("[%s]: exit\n", subsys->desc->name);
 }
 
 int subsystem_set_fwname(const char *name, const char *fw_name)
@@ -906,7 +907,7 @@ int subsystem_set_fwname(const char *name, const char *fw_name)
 	if (!fw_name)
 		return -EINVAL;
 
-	subsys = find_subsys(name);
+	subsys = find_subsys_device(name);
 	if (!subsys)
 		return -EINVAL;
 
@@ -920,26 +921,24 @@ EXPORT_SYMBOL(subsystem_set_fwname);
 
 int wait_for_shutdown_ack(struct subsys_desc *desc)
 {
-	int count;
+	int ret;
 	struct subsys_device *dev;
 
-	if (!desc || !desc->shutdown_ack_gpio)
+	if (!desc)
 		return 0;
 
-	dev = find_subsys(desc->name);
+	dev = find_subsys_device(desc->name);
 	if (!dev)
 		return 0;
 
-	for (count = SHUTDOWN_ACK_MAX_LOOPS; count > 0; count--) {
-		if (gpio_get_value(desc->shutdown_ack_gpio))
-			return count;
-		else if (subsys_get_crash_status(dev))
-			break;
-		msleep(SHUTDOWN_ACK_DELAY_MS);
+	ret = wait_for_completion_timeout(&dev->shutdown_ack,
+						msecs_to_jiffies(10000));
+	if (!ret) {
+		pr_err("[%s]: Timed out waiting for shutdown ack\n",
+				desc->name);
+		return -ETIMEDOUT;
 	}
-
-	pr_err("[%s]: Timed out waiting for shutdown ack\n", desc->name);
-	return -ETIMEDOUT;
+	return ret;
 }
 EXPORT_SYMBOL(wait_for_shutdown_ack);
 
@@ -954,7 +953,7 @@ void *__subsystem_get(const char *name, const char *fw_name)
 	if (!name)
 		return NULL;
 
-	subsys = retval = find_subsys(name);
+	subsys = retval = find_subsys_device(name);
 	if (!subsys)
 		return ERR_PTR(-ENODEV);
 	if (!try_module_get(subsys->owner)) {
@@ -962,7 +961,7 @@ void *__subsystem_get(const char *name, const char *fw_name)
 		goto err_module;
 	}
 
-	subsys_d = subsystem_get(subsys->desc->depends_on);
+	subsys_d = subsystem_get(subsys->desc->pon_depends_on);
 	if (IS_ERR(subsys_d)) {
 		retval = subsys_d;
 		goto err_depends;
@@ -1041,40 +1040,23 @@ void subsystem_put(void *subsystem)
 	if (IS_ERR_OR_NULL(subsys))
 		return;
 
+	subsys_d = find_subsys_device(subsys->desc->poff_depends_on);
+	if (subsys_d)
+		subsystem_put(subsys_d);
+
 	track = subsys_get_track(subsys);
 	mutex_lock(&track->lock);
-	pr_err("%s: %s count:%d\n", __func__, subsys->desc->name, subsys->count);
-
 	if (WARN(!subsys->count, "%s: %s: Reference count mismatch\n",
 			subsys->desc->name, __func__))
 		goto err_out;
 	if (!--subsys->count) {
-#if 0	//CONFIG_SEC_DEBUG
-		/* TODO: CONFIG_SEC_DEBUG is disabled for subsystem_get()
-		 * of modem after platform shutdown
-		 */
-		if (strncmp(subsys->desc->name, "modem", 5)) {
-			subsys_stop(subsys);
-			if (subsys->do_ramdump_on_put)
-				subsystem_ramdump(subsys, NULL);
-		} else {
-			pr_err("subsys: block modem put stop for stabilty\n");
-			subsys->count++;
-		}
-#else
 		subsys_stop(subsys);
 		if (subsys->do_ramdump_on_put)
 			subsystem_ramdump(subsys, NULL);
-#endif
 		subsystem_free_memory(subsys, NULL);
 	}
 	mutex_unlock(&track->lock);
 
-	subsys_d = find_subsys(subsys->desc->depends_on);
-	if (subsys_d) {
-		subsystem_put(subsys_d);
-		put_device(&subsys_d->dev);
-	}
 	module_put(subsys->owner);
 	put_device(&subsys->dev);
 	return;
@@ -1153,12 +1135,8 @@ static void subsystem_restart_wq_func(struct work_struct *work)
 	track->p_state = SUBSYS_RESTARTING;
 	spin_unlock_irqrestore(&track->s_lock, flags);
 
-	if (sec_debug_is_enabled()) {
-		/* Collect ram dumps for all subsystems in order here */
-		pr_info("%s: collect ssr ramdump..\n", __func__);
-		for_each_subsys_device(list, count, NULL, subsystem_ramdump);
-		pr_info("%s: ..done\n", __func__);
-	}
+	/* Collect ram dumps for all subsystems in order here */
+	for_each_subsys_device(list, count, NULL, subsystem_ramdump);
 
 	for_each_subsys_device(list, count, NULL, subsystem_free_memory);
 
@@ -1181,7 +1159,7 @@ err:
 
 	spin_lock_irqsave(&track->s_lock, flags);
 	track->p_state = SUBSYS_NORMAL;
-	__pm_relax(&dev->ssr_wlock);
+	__pm_relax(dev->ssr_wlock);
 	spin_unlock_irqrestore(&track->s_lock, flags);
 }
 
@@ -1205,7 +1183,7 @@ static void __subsystem_restart_dev(struct subsys_device *dev)
 					dev->track.state == SUBSYS_ONLINE) {
 		if (track->p_state != SUBSYS_RESTARTING) {
 			track->p_state = SUBSYS_CRASHED;
-			__pm_stay_awake(&dev->ssr_wlock);
+			__pm_stay_awake(dev->ssr_wlock);
 			queue_work(ssr_wq, &dev->work);
 		} else {
 			panic("Subsystem %s crashed during SSR!", name);
@@ -1218,8 +1196,7 @@ static void __subsystem_restart_dev(struct subsys_device *dev)
 
 static void device_restart_work_hdlr(struct work_struct *work)
 {
-	struct subsys_device *dev = container_of(sec_to_work(work), 
-							struct subsys_device,
+	struct subsys_device *dev = container_of(work, struct subsys_device,
 							device_restart_work);
 
 	notify_each_subsys_device(&dev, 1, SUBSYS_SOC_RESET, NULL);
@@ -1229,36 +1206,12 @@ static void device_restart_work_hdlr(struct work_struct *work)
 	 */
 	msleep(100);
 	panic("subsys-restart: Resetting the SoC - %s crashed.",
-			dev->desc->name);
-}
-
-void subsys_set_reset_reason(const char *name, int val)
-{
-	struct subsys_device *dev = find_subsys(name);
-
-	if (!dev || !dev->desc)
-		return;
-
-	if (dev->desc->stop_reason_0_gpio &&
-			dev->desc->stop_reason_1_gpio) {
-		pr_err("set restart reason gpios.. to 0x%x\n", val);
-		if (val == 0x10) {
-			gpio_set_value(dev->desc->stop_reason_0_gpio, 1);
-			gpio_set_value(dev->desc->stop_reason_1_gpio, 0);
-		} else if (val == 0x20) {
-			gpio_set_value(dev->desc->stop_reason_0_gpio, 0);
-			gpio_set_value(dev->desc->stop_reason_1_gpio, 1);
-		} else {
-			gpio_set_value(dev->desc->stop_reason_0_gpio, 0);
-			gpio_set_value(dev->desc->stop_reason_1_gpio, 0);
-		}
-	}
+							dev->desc->name);
 }
 
 int subsystem_restart_dev(struct subsys_device *dev)
 {
 	const char *name;
-	int ssr_enable = 1;
 
 	if (!get_device(&dev->dev))
 		return -ENODEV;
@@ -1270,20 +1223,7 @@ int subsystem_restart_dev(struct subsys_device *dev)
 
 	name = dev->desc->name;
 
-	if ((sec_debug_is_modem_separate_debug_ssr() ==
-				SEC_DEBUG_MODEM_SEPARATE_EN)
-			&& strcmp(name, "adsp")) {
-		pr_info("SSR separated by cp magic!!\n");
-		ssr_enable = sec_debug_is_enabled_for_ssr();
-		pr_info("ssr_enable=%d\n",ssr_enable);
-	} else
-		pr_info("SSR by only ap debug level!!\n");
-
-	if ((!sec_debug_is_enabled() || silent_ssr)
-			|| (!ssr_enable))
-		dev->restart_level = RESET_SUBSYS_COUPLED;
-	else
-		dev->restart_level = RESET_SOC;
+	send_early_notifications(dev->early_notify);
 
 	/*
 	 * If a system reboot/shutdown is underway, ignore subsystem errors.
@@ -1294,19 +1234,6 @@ int subsystem_restart_dev(struct subsys_device *dev)
 		|| system_state == SYSTEM_POWER_OFF) {
 		pr_err("%s crashed during a system poweroff/shutdown.\n", name);
 		return -EBUSY;
-	}
-
-	if (!strncmp(name, "modem", 5)) {
-		if (silent_ssr)  /* qcrtr ioctl force silent ssr */
-			dev->restart_level = RESET_SUBSYS_COUPLED;
-
-		/* move from subsystem_crash(),
-		 * clear force stop gpio and silent ssr flag
-		 */
-		if (dev->desc->force_stop_gpio) {
-			gpio_set_value(dev->desc->force_stop_gpio, 0);
-		}
-		silent_ssr = 0;
 	}
 
 	pr_info("Restart sequence requested for %s, restart_level = %s.\n",
@@ -1320,25 +1247,16 @@ int subsystem_restart_dev(struct subsys_device *dev)
 
 	switch (dev->restart_level) {
 
-		case RESET_SUBSYS_COUPLED:
-			pr_err("%s: coupled\n", __func__);
-			__subsystem_restart_dev(dev);
-			break;
-		case RESET_SOC:
-			__pm_stay_awake(&dev->ssr_wlock);
-			/*
-			 * If the silent log function is enabled for CP and CP is in
-			 * trouble, diag_mdlog (APP) should be terminated before
-			 * a panic occurs, since it can flush logs to SD card
-			 * when it is over.
-			 * We should guarantee time the App needs for saving logs
-			 * as well, so we use a delayed workqueue.
-			 */
-			sec_schedule_work(&dev->device_restart_work);
-			return 0;
-		default:
-			panic("subsys-restart: Unknown restart level!\n");
-			break;
+	case RESET_SUBSYS_COUPLED:
+		__subsystem_restart_dev(dev);
+		break;
+	case RESET_SOC:
+		__pm_stay_awake(dev->ssr_wlock);
+		schedule_work(&dev->device_restart_work);
+		return 0;
+	default:
+		panic("subsys-restart: Unknown restart level!\n");
+		break;
 	}
 	module_put(dev->owner);
 	put_device(&dev->dev);
@@ -1350,7 +1268,7 @@ EXPORT_SYMBOL(subsystem_restart_dev);
 int subsystem_restart(const char *name)
 {
 	int ret;
-	struct subsys_device *dev = find_subsys(name);
+	struct subsys_device *dev = find_subsys_device(name);
 
 	if (!dev)
 		return -ENODEV;
@@ -1361,43 +1279,9 @@ int subsystem_restart(const char *name)
 }
 EXPORT_SYMBOL(subsystem_restart);
 
-int subsystem_crash(const char *name)
-{
-	struct subsys_device *dev = find_subsys(name);
-
-	if (!dev)
-		return -ENODEV;
-
-	if (!get_device(&dev->dev))
-		return -ENODEV;
-
-	if (!subsys_get_crash_status(dev) && dev->desc->force_stop_gpio) {
-		pr_err("%s: set force gpio\n", __func__);
-		gpio_set_value(dev->desc->force_stop_gpio, 1);
-		/*
-		 * wait for ack timeout is 1s. don't wait here.
-		 * with 10ms delay, sometimes stop_ack are not received.
-		 * so, clear gpio status when subsystem restart begins.
-		 mdelay(10);
-		 gpio_set_value(dev->desc->force_stop_gpio, 0);
-		 */
-	}
-	return 0;
-}
-EXPORT_SYMBOL(subsystem_crash);
-
-void subsys_force_stop(const char *name, bool val)
-{
-	silent_ssr = val;
-	pr_err("silent_ssr %s: %d\n", name, silent_ssr);
-	subsys_set_reset_reason(name, val ? 0x20 : 0x10);
-	subsystem_crash(name);
-}
-EXPORT_SYMBOL(subsys_force_stop);
-
 int subsystem_crashed(const char *name)
 {
-	struct subsys_device *dev = find_subsys(name);
+	struct subsys_device *dev = find_subsys_device(name);
 	struct subsys_tracking *track;
 
 	if (!dev)
@@ -1425,14 +1309,24 @@ EXPORT_SYMBOL(subsystem_crashed);
 void subsys_set_crash_status(struct subsys_device *dev,
 				enum crash_status crashed)
 {
+	if (!dev) {
+		pr_err("subsys_set_crash_status() dev is NULL\n");
+		return;
+	}
 	dev->crashed = crashed;
 }
 EXPORT_SYMBOL(subsys_set_crash_status);
 
 enum crash_status subsys_get_crash_status(struct subsys_device *dev)
 {
+	if (!dev) {
+		pr_err("subsys_get_crash_status() dev is NULL\n");
+		return CRASH_STATUS_WDOG_BITE;
+	}
+
 	return dev->crashed;
 }
+EXPORT_SYMBOL(subsys_get_crash_status);
 
 static struct subsys_device *desc_to_subsys(struct device *d)
 {
@@ -1461,6 +1355,16 @@ void notify_proxy_unvote(struct device *device)
 	if (dev)
 		notify_each_subsys_device(&dev, 1, SUBSYS_PROXY_UNVOTE, NULL);
 }
+
+void notify_before_auth_and_reset(struct device *device)
+{
+	struct subsys_device *dev = desc_to_subsys(device);
+
+	if (dev)
+		notify_each_subsys_device(&dev, 1,
+			SUBSYS_BEFORE_AUTH_AND_RESET, NULL);
+}
+
 
 static int subsys_device_open(struct inode *inode, struct file *file)
 {
@@ -1511,7 +1415,7 @@ static void subsys_device_release(struct device *dev)
 {
 	struct subsys_device *subsys = to_subsys(dev);
 
-	wakeup_source_trash(&subsys->ssr_wlock);
+	wakeup_source_unregister(subsys->ssr_wlock);
 	mutex_destroy(&subsys->track.lock);
 	ida_simple_remove(&subsys_ida, subsys->id);
 	kfree(subsys);
@@ -1676,96 +1580,76 @@ err:
 	return tmp;
 }
 
-static int __get_gpio(struct subsys_desc *desc, const char *prop,
-		int *gpio)
-{
-	struct device_node *dnode = desc->dev->of_node;
-	int ret = -ENOENT;
-
-	if (of_find_property(dnode, prop, NULL)) {
-		*gpio = of_get_named_gpio(dnode, prop, 0);
-		ret = *gpio < 0 ? *gpio : 0;
-	}
-
-	return ret;
-}
-
 static int __get_irq(struct subsys_desc *desc, const char *prop,
-		unsigned int *irq, int *gpio)
+		unsigned int *irq)
 {
-	int ret, gpiol, irql;
+	int irql = 0;
+	struct device_node *dnode = desc->dev->of_node;
 
-	ret = __get_gpio(desc, prop, &gpiol);
-	if (ret)
-		return ret;
+	if (of_property_match_string(dnode, "interrupt-names", prop) < 0)
+		return -ENOENT;
 
-	irql = gpio_to_irq(gpiol);
-
-	if (irql == -ENOENT)
-		irql = -ENXIO;
-
+	irql = of_irq_get_byname(dnode, prop);
 	if (irql < 0) {
 		pr_err("[%s]: Error getting IRQ \"%s\"\n", desc->name,
-				prop);
+		prop);
 		return irql;
 	}
-
-	if (gpio)
-		*gpio = gpiol;
 	*irq = irql;
-
 	return 0;
+}
+
+static int __get_smem_state(struct subsys_desc *desc, const char *prop,
+		int *smem_bit)
+{
+	struct device_node *dnode = desc->dev->of_node;
+
+	if (of_find_property(dnode, "qcom,smem-states", NULL)) {
+		desc->state = qcom_smem_state_get(desc->dev, prop, smem_bit);
+		if (IS_ERR_OR_NULL(desc->state)) {
+			pr_err("Could not get smem-states %s\n", prop);
+			return PTR_ERR(desc->state);
+		}
+		return 0;
+	}
+	return -ENOENT;
 }
 
 static int subsys_parse_devicetree(struct subsys_desc *desc)
 {
 	struct subsys_soc_restart_order *order;
 	int ret;
-
 	struct platform_device *pdev = container_of(desc->dev,
 					struct platform_device, dev);
 
-	ret = __get_irq(desc, "qcom,gpio-err-fatal", &desc->err_fatal_irq,
-							&desc->err_fatal_gpio);
+	ret = __get_irq(desc, "qcom,err-fatal", &desc->err_fatal_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_irq(desc, "qcom,gpio-err-ready", &desc->err_ready_irq,
-							NULL);
+	ret = __get_irq(desc, "qcom,err-ready", &desc->err_ready_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_irq(desc, "qcom,gpio-stop-ack", &desc->stop_ack_irq, NULL);
+	ret = __get_irq(desc, "qcom,stop-ack", &desc->stop_ack_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_gpio(desc, "qcom,gpio-force-stop", &desc->force_stop_gpio);
+	ret = __get_irq(desc, "qcom,ramdump-disabled",
+			&desc->ramdump_disable_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_gpio(desc, "qcom,gpio-stop-reason-0",
-			&desc->stop_reason_0_gpio);
+	ret = __get_irq(desc, "qcom,shutdown-ack", &desc->shutdown_ack_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_gpio(desc, "qcom,gpio-stop-reason-1",
-			&desc->stop_reason_1_gpio);
+	ret = __get_irq(desc, "qcom,wdog", &desc->wdog_bite_irq);
 	if (ret && ret != -ENOENT)
 		return ret;
 
-	ret = __get_gpio(desc, "qcom,gpio-ramdump-disable",
-			&desc->ramdump_disable_gpio);
+	ret = __get_smem_state(desc, "qcom,force-stop", &desc->force_stop_bit);
 	if (ret && ret != -ENOENT)
 		return ret;
-
-	ret = __get_gpio(desc, "qcom,gpio-shutdown-ack",
-			&desc->shutdown_ack_gpio);
-	if (ret && ret != -ENOENT)
-		return ret;
-
-	ret = platform_get_irq(pdev, 0);
-	if (ret > 0)
-		desc->wdog_bite_irq = ret;
 
 	if (of_property_read_bool(pdev->dev.of_node,
 					"qcom,pil-generic-irq-handler")) {
@@ -1784,6 +1668,14 @@ static int subsys_parse_devicetree(struct subsys_desc *desc)
 		return PTR_ERR(order);
 	}
 
+	if (of_property_read_string(pdev->dev.of_node, "qcom,pon-depends-on",
+				&desc->pon_depends_on))
+		pr_debug("pon-depends-on not set for %s\n", desc->name);
+
+	if (of_property_read_string(pdev->dev.of_node, "qcom,poff-depends-on",
+				&desc->poff_depends_on))
+		pr_debug("poff-depends-on not set for %s\n", desc->name);
+
 	return 0;
 }
 
@@ -1793,23 +1685,25 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 	int ret;
 
 	if (desc->err_fatal_irq && desc->err_fatal_handler) {
-		ret = devm_request_irq(desc->dev, desc->err_fatal_irq,
+		ret = devm_request_threaded_irq(desc->dev, desc->err_fatal_irq,
+				NULL,
 				desc->err_fatal_handler,
 				IRQF_TRIGGER_RISING, desc->name, desc);
 		if (ret < 0) {
-			dev_err(desc->dev, "[%s]: Unable to register error fatal IRQ handler!: %d\n",
-				desc->name, ret);
+			dev_err(desc->dev, "[%s]: Unable to register error fatal IRQ handler: %d, irq is %d\n",
+				desc->name, ret, desc->err_fatal_irq);
 			return ret;
 		}
 		disable_irq(desc->err_fatal_irq);
 	}
 
 	if (desc->stop_ack_irq && desc->stop_ack_handler) {
-		ret = devm_request_irq(desc->dev, desc->stop_ack_irq,
+		ret = devm_request_threaded_irq(desc->dev, desc->stop_ack_irq,
+				NULL,
 			desc->stop_ack_handler,
 			IRQF_TRIGGER_RISING, desc->name, desc);
 		if (ret < 0) {
-			dev_err(desc->dev, "[%s]: Unable to register stop ack handler!: %d\n",
+			dev_err(desc->dev, "[%s]: Unable to register stop ack handler: %d\n",
 				desc->name, ret);
 			return ret;
 		}
@@ -1821,11 +1715,39 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 			desc->wdog_bite_handler,
 			IRQF_TRIGGER_RISING, desc->name, desc);
 		if (ret < 0) {
-			dev_err(desc->dev, "[%s]: Unable to register wdog bite handler!: %d\n",
+			dev_err(desc->dev, "[%s]: Unable to register wdog bite handler: %d\n",
 				desc->name, ret);
 			return ret;
 		}
 		disable_irq(desc->wdog_bite_irq);
+	}
+
+	if (desc->shutdown_ack_irq && desc->shutdown_ack_handler) {
+		ret = devm_request_threaded_irq(desc->dev,
+				desc->shutdown_ack_irq,
+				NULL,
+			desc->shutdown_ack_handler,
+			IRQF_TRIGGER_RISING, desc->name, desc);
+		if (ret < 0) {
+			dev_err(desc->dev, "[%s]: Unable to register shutdown ack handler: %d\n",
+				desc->name, ret);
+			return ret;
+		}
+		disable_irq(desc->shutdown_ack_irq);
+	}
+
+	if (desc->ramdump_disable_irq && desc->ramdump_disable_handler) {
+		ret = devm_request_threaded_irq(desc->dev,
+				desc->ramdump_disable_irq,
+				NULL,
+			desc->ramdump_disable_handler,
+			IRQF_TRIGGER_RISING, desc->name, desc);
+		if (ret < 0) {
+			dev_err(desc->dev, "[%s]: Unable to register shutdown ack handler: %d\n",
+				desc->name, ret);
+			return ret;
+		}
+		disable_irq(desc->ramdump_disable_irq);
 	}
 
 	if (desc->generic_irq && desc->generic_handler) {
@@ -1833,7 +1755,7 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 			desc->generic_handler,
 			IRQF_TRIGGER_HIGH, desc->name, desc);
 		if (ret < 0) {
-			dev_err(desc->dev, "[%s]: Unable to register generic irq handler!: %d\n",
+			dev_err(desc->dev, "[%s]: Unable to register generic irq handler: %d\n",
 				desc->name, ret);
 			return ret;
 		}
@@ -1841,8 +1763,9 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 	}
 
 	if (desc->err_ready_irq) {
-		ret = devm_request_irq(desc->dev,
+		ret = devm_request_threaded_irq(desc->dev,
 					desc->err_ready_irq,
+					NULL,
 					subsys_err_ready_intr_handler,
 					IRQF_TRIGGER_RISING,
 					"error_ready_interrupt", subsys);
@@ -1866,10 +1789,20 @@ static void subsys_free_irqs(struct subsys_device *subsys)
 		devm_free_irq(desc->dev, desc->err_fatal_irq, desc);
 	if (desc->stop_ack_irq && desc->stop_ack_handler)
 		devm_free_irq(desc->dev, desc->stop_ack_irq, desc);
+	if (desc->shutdown_ack_irq && desc->shutdown_ack_handler)
+		devm_free_irq(desc->dev, desc->shutdown_ack_irq, desc);
+	if (desc->ramdump_disable_irq && desc->ramdump_disable_handler)
+		devm_free_irq(desc->dev, desc->ramdump_disable_irq, desc);
 	if (desc->wdog_bite_irq && desc->wdog_bite_handler)
 		devm_free_irq(desc->dev, desc->wdog_bite_irq, desc);
 	if (desc->err_ready_irq)
 		devm_free_irq(desc->dev, desc->err_ready_irq, subsys);
+}
+
+static void init_all_completions(struct subsys_device *subsys_dev)
+{
+	init_completion(&subsys_dev->err_ready);
+	init_completion(&subsys_dev->shutdown_ack);
 }
 
 struct subsys_device *subsys_register(struct subsys_desc *desc)
@@ -1889,23 +1822,30 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 	subsys->dev.release = subsys_device_release;
 	subsys->notif_state = -1;
 	subsys->desc->sysmon_pid = -1;
+	subsys->desc->state = NULL;
 	strlcpy(subsys->desc->fw_name, desc->name,
 			sizeof(subsys->desc->fw_name));
 
 	subsys->notify = subsys_notif_add_subsys(desc->name);
-
-	subsys->restart_level = RESET_SOC;
+	subsys->early_notify = subsys_get_early_notif_info(desc->name);
 
 	snprintf(subsys->wlname, sizeof(subsys->wlname), "ssr(%s)", desc->name);
-	wakeup_source_init(&subsys->ssr_wlock, subsys->wlname);
+
+	subsys->ssr_wlock =
+		wakeup_source_register(&subsys->dev, subsys->wlname);
+	if (!subsys->ssr_wlock) {
+		kfree(subsys);
+		return ERR_PTR(-ENOMEM);
+	}
+
 	INIT_WORK(&subsys->work, subsystem_restart_wq_func);
-	SEC_INIT_WORK(&subsys->device_restart_work, device_restart_work_hdlr);
+	INIT_WORK(&subsys->device_restart_work, device_restart_work_hdlr);
 	spin_lock_init(&subsys->track.s_lock);
 	init_subsys_timer(desc);
 
 	subsys->id = ida_simple_get(&subsys_ida, 0, 0, GFP_KERNEL);
 	if (subsys->id < 0) {
-		wakeup_source_trash(&subsys->ssr_wlock);
+		wakeup_source_unregister(subsys->ssr_wlock);
 		ret = subsys->id;
 		kfree(subsys);
 		return ERR_PTR(ret);
@@ -1914,6 +1854,7 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 	dev_set_name(&subsys->dev, "subsys%d", subsys->id);
 
 	mutex_init(&subsys->track.lock);
+	init_all_completions(subsys);
 
 	ret = device_register(&subsys->dev);
 	if (ret) {
@@ -1931,10 +1872,6 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 			goto err_register;
 
 		subsys->restart_order = update_restart_order(subsys);
-
-		ret = subsys_setup_irqs(subsys);
-		if (ret < 0)
-			goto err_setup_irqs;
 
 		if (of_property_read_u32(ofnode, "qcom,ssctl-instance-id",
 					&desc->ssctl_instance_id))
@@ -1967,16 +1904,23 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 	list_add_tail(&subsys->list, &subsys_list);
 	mutex_unlock(&subsys_list_lock);
 
+	if (ofnode) {
+		ret = subsys_setup_irqs(subsys);
+		if (ret < 0)
+			goto err_setup_irqs;
+	}
+
 	return subsys;
+err_setup_irqs:
+	if (subsys->desc->edge)
+		sysmon_glink_unregister(desc);
 err_sysmon_glink_register:
 	sysmon_notifier_unregister(subsys->desc);
 err_sysmon_notifier:
 	if (ofnode)
-		subsys_free_irqs(subsys);
-err_setup_irqs:
-	if (ofnode)
 		subsys_remove_restart_order(ofnode);
 err_register:
+	subsys_char_device_remove(subsys);
 	device_unregister(&subsys->dev);
 	return ERR_PTR(ret);
 }

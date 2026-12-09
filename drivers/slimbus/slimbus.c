@@ -1,13 +1,6 @@
-/* Copyright (c) 2011-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2016-2019, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/kernel.h>
@@ -494,7 +487,7 @@ static int slim_register_controller(struct slim_controller *ctrl)
 	if (ret)
 		goto out_list;
 
-	dev_dbg(&ctrl->dev, "Bus [%s] registered:dev:%p\n", ctrl->name,
+	dev_dbg(&ctrl->dev, "Bus [%s] registered:dev:%pK\n", ctrl->name,
 							&ctrl->dev);
 
 	if (ctrl->nports) {
@@ -731,7 +724,7 @@ void slim_msg_response(struct slim_controller *ctrl, u8 *reply, u8 tid, u8 len)
 	if (txn == NULL || txn->rbuf == NULL) {
 		spin_unlock_irqrestore(&ctrl->txn_lock, flags);
 		if (txn == NULL)
-			dev_err(&ctrl->dev, "Got response to invalid TID:%d, len:%d",
+			dev_err(&ctrl->dev, "Got response to invalid TID:%d, len:%d\n",
 				tid, len);
 		else
 			dev_err(&ctrl->dev, "Invalid client buffer passed\n");
@@ -752,7 +745,7 @@ EXPORT_SYMBOL(slim_msg_response);
 static int slim_processtxn(struct slim_controller *ctrl,
 				struct slim_msg_txn *txn, bool need_tid)
 {
-	u8 i = 0;
+	unsigned int i = 0;
 	int ret = 0;
 	unsigned long flags;
 
@@ -763,7 +756,7 @@ static int slim_processtxn(struct slim_controller *ctrl,
 				break;
 		}
 		if (i >= ctrl->last_tid) {
-			if (ctrl->last_tid == 255) {
+			if (ctrl->last_tid == SLIM_MAX_TXNS) {
 				spin_unlock_irqrestore(&ctrl->txn_lock, flags);
 				return -ENOMEM;
 			}
@@ -864,7 +857,7 @@ ret_assigned_laddr:
 	if (exists || ret)
 		return ret;
 
-	pr_info("slimbus:%d laddr:0x%x, EAPC:0x%x:0x%x", ctrl->nr, *laddr,
+	pr_info("slimbus:%d laddr:0x%x, EAPC:0x%x:0x%x\n", ctrl->nr, *laddr,
 				e_addr[1], e_addr[2]);
 	mutex_lock(&ctrl->m_ctrl);
 	list_for_each_safe(pos, next, &ctrl->devs) {
@@ -889,7 +882,7 @@ EXPORT_SYMBOL(slim_assign_laddr);
 
 /*
  * slim_get_logical_addr: Return the logical address of a slimbus device.
- * @sb: client handle requesting the adddress.
+ * @sb: client handle requesting the address.
  * @e_addr: Elemental address of the device.
  * @e_len: Length of e_addr
  * @laddr: output buffer to store the address
@@ -1077,6 +1070,10 @@ int slim_xfer_msg(struct slim_controller *ctrl, struct slim_device *sbdev,
 	int ret;
 	u16 sl, cur;
 
+	ret = slim_ele_access_sanity(msg, mc, rbuf, wbuf, len);
+	if (ret)
+		goto xfer_err;
+
 	if (msg->comp && rbuf) {
 		txn = kmalloc(sizeof(struct slim_msg_txn),
 						GFP_KERNEL);
@@ -1090,10 +1087,6 @@ int slim_xfer_msg(struct slim_controller *ctrl, struct slim_device *sbdev,
 		if (rbuf)
 			txn->comp = &complete;
 	}
-
-	ret = slim_ele_access_sanity(msg, mc, rbuf, wbuf, len);
-	if (ret)
-		goto xfer_err;
 
 	sl = slim_slicesize(len);
 	dev_dbg(&ctrl->dev, "SB xfer msg:os:%x, len:%d, MC:%x, sl:%x\n",
@@ -1114,7 +1107,7 @@ int slim_xfer_msg(struct slim_controller *ctrl, struct slim_device *sbdev,
 		if (!ret && !msg->comp) {
 			ret = wait_for_completion_timeout(&complete, HZ);
 			if (!ret) {
-				dev_err(&ctrl->dev, "slimbus Read timed out");
+				dev_err(&ctrl->dev, "slimbus Read timed out\n");
 				spin_lock_irqsave(&ctrl->txn_lock, flags);
 				/* Invalidate the transaction */
 				ctrl->txnt[txn->tid] = NULL;
@@ -1123,7 +1116,7 @@ int slim_xfer_msg(struct slim_controller *ctrl, struct slim_device *sbdev,
 			} else
 				ret = 0;
 		} else if (ret < 0 && !msg->comp) {
-			dev_err(&ctrl->dev, "slimbus Read error");
+			dev_err(&ctrl->dev, "slimbus Read error\n");
 			spin_lock_irqsave(&ctrl->txn_lock, flags);
 			/* Invalidate the transaction */
 			ctrl->txnt[txn->tid] = NULL;
@@ -1183,7 +1176,7 @@ int slim_bulk_msg_write(struct slim_device *sb, u8 mt, u8 mc,
 	if (!sb || !sb->ctrl || !msgs || n <= 0)
 		return -EINVAL;
 	if (!sb->ctrl->xfer_bulk_wr) {
-		pr_warn("controller does not support bulk WR, serializing");
+		pr_warn("controller does not support bulk WR, serializing\n");
 		for (i = 0; i < n; i++) {
 			struct slim_ele_access ele;
 
@@ -1308,11 +1301,11 @@ int slim_dealloc_mgrports(struct slim_device *sb, u32 *hdl, int nports)
 			int j, ret;
 
 			if (pn >= ctrl->nports) {
-				dev_err(&ctrl->dev, "invalid port number");
+				dev_err(&ctrl->dev, "invalid port number\n");
 				ret = -EINVAL;
 			} else {
 				dev_err(&ctrl->dev,
-					"Can't dealloc connected port:%d", i);
+					"Can't dealloc connected port:%d\n", i);
 				ret = -EISCONN;
 			}
 			for (j = i - 1; j >= 0; j--) {
@@ -1355,10 +1348,8 @@ int slim_config_mgrports(struct slim_device *sb, u32 *ph, int nports,
 	for (i = 0; i < nports; i++) {
 		u8 pn = SLIM_HDL_TO_PORT(ph[i]);
 
-		if (ctrl->ports[pn].state == SLIM_P_CFG) {
-			mutex_unlock(&ctrl->sched.m_reconf);
+		if (ctrl->ports[pn].state == SLIM_P_CFG)
 			return -EISCONN;
-		}
 		ctrl->ports[pn].cfg = *cfg;
 	}
 	mutex_unlock(&ctrl->sched.m_reconf);
@@ -2035,7 +2026,8 @@ int slim_dealloc_ch(struct slim_device *sb, u16 chanh)
 		return 0;
 	}
 	if (slc->state >= SLIM_CH_PENDING_ACTIVE) {
-		dev_err(&ctrl->dev, "Channel:%d should be removed first", chan);
+		dev_err(&ctrl->dev, "Channel:%d should be removed first\n",
+								chan);
 		mutex_unlock(&ctrl->sched.m_reconf);
 		return -EISCONN;
 	}
@@ -2488,7 +2480,7 @@ static int slim_sched_chans(struct slim_device *sb, u32 clkgear,
 				slc3 = ctrl->sched.chc3[coeff3];
 			}
 			/* update 4k openslot records */
-			if (opensl1valid == false) {
+			if (!opensl1valid) {
 				for (i = 0; i < 3; i++) {
 					opensl1[i * 2] = opensl3[0];
 					opensl1[(i * 2) + 1] = opensl3[1];
@@ -2905,7 +2897,8 @@ static void slim_chan_changes(struct slim_device *sb, bool revert)
  * This API does what commit flag in other scheduling APIs do.
  * -EXFULL is returned if there is no space in TDM to reserve the
  * bandwidth. -EBUSY is returned if reconfiguration request is already in
- * progress.
+ * progress. This API caller should take care of the mutex lock for
+ * ctrl->sched.m_reconf.
  */
 int slim_reconfigure_now(struct slim_device *sb)
 {
@@ -2921,7 +2914,6 @@ int slim_reconfigure_now(struct slim_device *sb)
 	DEFINE_SLIM_BCAST_TXN(txn, SLIM_MSG_MC_BEGIN_RECONFIGURATION, 0, 3,
 				NULL, NULL, sb->laddr);
 
-	mutex_lock(&ctrl->sched.m_reconf);
 	/*
 	 * If there are no pending changes from this client, avoid sending
 	 * the reconfiguration sequence
@@ -2951,8 +2943,7 @@ int slim_reconfigure_now(struct slim_device *sb)
 			}
 		}
 		if (list_empty(&sb->mark_removal)) {
-			mutex_unlock(&ctrl->sched.m_reconf);
-			pr_info("SLIM_CL: skip reconfig sequence");
+			pr_info("SLIM_CL: skip reconfig sequence\n");
 			return 0;
 		}
 	}
@@ -3156,14 +3147,12 @@ int slim_reconfigure_now(struct slim_device *sb)
 		ctrl->sched.msgsl = ctrl->sched.pending_msgsl;
 		sb->cur_msgsl = sb->pending_msgsl;
 		slim_chan_changes(sb, false);
-		mutex_unlock(&ctrl->sched.m_reconf);
 		return 0;
 	}
 
 revert_reconfig:
 	/* Revert channel changes */
 	slim_chan_changes(sb, true);
-	mutex_unlock(&ctrl->sched.m_reconf);
 	return ret;
 }
 EXPORT_SYMBOL(slim_reconfigure_now);
@@ -3272,9 +3261,9 @@ int slim_control_ch(struct slim_device *sb, u16 chanh,
 		if (nchan < SLIM_GRP_TO_NCHAN(chanh))
 			chan = SLIM_HDL_TO_CHIDX(slc->nextgrp);
 	} while (nchan < SLIM_GRP_TO_NCHAN(chanh));
-	mutex_unlock(&ctrl->sched.m_reconf);
-	if (!ret && commit == true)
+	if (!ret && commit)
 		ret = slim_reconfigure_now(sb);
+	mutex_unlock(&ctrl->sched.m_reconf);
 	mutex_unlock(&sb->sldev_reconf);
 	return ret;
 }
@@ -3308,8 +3297,11 @@ int slim_reservemsg_bw(struct slim_device *sb, u32 bw_bps, bool commit)
 	dev_dbg(&ctrl->dev, "request:bw:%d, slots:%d, current:%d\n", bw_bps, sl,
 						sb->cur_msgsl);
 	sb->pending_msgsl = sl;
-	if (commit == true)
+	if (commit) {
+		mutex_lock(&ctrl->sched.m_reconf);
 		ret = slim_reconfigure_now(sb);
+		mutex_unlock(&ctrl->sched.m_reconf);
+	}
 	mutex_unlock(&sb->sldev_reconf);
 	return ret;
 }
@@ -3335,7 +3327,7 @@ int slim_ctrl_clk_pause(struct slim_controller *ctrl, bool wakeup, u8 restart)
 				SLIM_MSG_MC_BEGIN_RECONFIGURATION, 0, 3,
 				NULL, NULL, 0);
 
-	if (wakeup == false && restart > SLIM_CLK_UNSPECIFIED)
+	if (!wakeup && restart > SLIM_CLK_UNSPECIFIED)
 		return -EINVAL;
 	mutex_lock(&ctrl->m_ctrl);
 	if (wakeup) {
@@ -3400,7 +3392,7 @@ int slim_ctrl_clk_pause(struct slim_controller *ctrl, bool wakeup, u8 restart)
 	for (i = 0; i < ctrl->last_tid; i++) {
 		if (ctrl->txnt[i]) {
 			ret = -EBUSY;
-			pr_info("slim_clk_pause: txn-rsp for %d pending", i);
+			pr_info("slim_clk_pause: txn-rsp for %d pending\n", i);
 			mutex_unlock(&ctrl->m_ctrl);
 			return -EBUSY;
 		}
@@ -3411,7 +3403,7 @@ int slim_ctrl_clk_pause(struct slim_controller *ctrl, bool wakeup, u8 restart)
 	mutex_lock(&ctrl->sched.m_reconf);
 	/* Data channels active */
 	if (ctrl->sched.usedslots) {
-		pr_info("slim_clk_pause: data channel active");
+		pr_info("slim_clk_pause: data channel active\n");
 		ret = -EBUSY;
 		goto clk_pause_ret;
 	}

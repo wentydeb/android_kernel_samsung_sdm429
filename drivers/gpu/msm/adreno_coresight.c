@@ -1,19 +1,13 @@
-/* Copyright (c) 2013-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2019, The Linux Foundation. All rights reserved.
  */
 
-#include <linux/platform_device.h>
 #include <linux/coresight.h>
+#include <linux/of.h>
 
 #include "adreno.h"
+
 #define TO_ADRENO_CORESIGHT_ATTR(_attr) \
 	container_of(_attr, struct adreno_coresight_attr, attr)
 
@@ -77,7 +71,7 @@ ssize_t adreno_coresight_show_register(struct device *dev,
 	}
 	mutex_unlock(&device->mutex);
 
-	return snprintf(buf, PAGE_SIZE, "0x%X\n", val);
+	return scnprintf(buf, PAGE_SIZE, "0x%X\n", val);
 }
 
 ssize_t adreno_coresight_store_register(struct device *dev,
@@ -187,7 +181,10 @@ static void adreno_coresight_disable(struct coresight_device *csdev,
 		kgsl_active_count_put(device);
 	}
 
-	clear_bit(ADRENO_DEVICE_CORESIGHT, &adreno_dev->priv);
+	if (cs_id == GPU_CORESIGHT_GX)
+		clear_bit(ADRENO_DEVICE_CORESIGHT, &adreno_dev->priv);
+	else if (cs_id == GPU_CORESIGHT_CX)
+		clear_bit(ADRENO_DEVICE_CORESIGHT_CX, &adreno_dev->priv);
 
 	mutex_unlock(&device->mutex);
 }
@@ -324,7 +321,7 @@ static int adreno_coresight_enable(struct coresight_device *csdev,
 }
 
 /**
- * adreno_coresight_start() - Reprogram coresight registers after power collapse
+ * adreno_coresight_stop() - Reprogram coresight registers after power collapse
  * @adreno_dev: Pointer to the adreno device structure
  *
  * Cache the current coresight register values so they can be restored after
@@ -429,11 +426,14 @@ int adreno_coresight_init(struct adreno_device *adreno_dev)
 		memset(&desc, 0, sizeof(desc));
 		desc.pdata = of_get_coresight_platform_data(&device->pdev->dev,
 				child);
-		if (IS_ERR_OR_NULL(desc.pdata))
-			return (desc.pdata == NULL) ? -ENODEV :
-				PTR_ERR(desc.pdata);
-		if (gpudev->coresight[i] == NULL)
-			return -ENODEV;
+		if (IS_ERR(desc.pdata)) {
+			ret = PTR_ERR(desc.pdata);
+			goto err;
+		}
+		if (gpudev->coresight[i] == NULL) {
+			ret = -ENODEV;
+			goto err;
+		}
 
 		desc.type = CORESIGHT_DEV_TYPE_SOURCE;
 		desc.subtype.source_subtype =
@@ -443,13 +443,25 @@ int adreno_coresight_init(struct adreno_device *adreno_dev)
 		desc.groups = gpudev->coresight[i]->groups;
 
 		adreno_dev->csdev[i] = coresight_register(&desc);
-		if (IS_ERR(adreno_dev->csdev[i]))
+		if (IS_ERR(adreno_dev->csdev[i])) {
 			ret = PTR_ERR(adreno_dev->csdev[i]);
+			adreno_dev->csdev[i] = NULL;
+			goto err;
+		}
 		if (of_property_read_u32(child, "coresight-atid",
-			&gpudev->coresight[i]->atid))
-			return -EINVAL;
+			&gpudev->coresight[i]->atid)) {
+			coresight_unregister(adreno_dev->csdev[i]);
+			adreno_dev->csdev[i] = NULL;
+			ret = -EINVAL;
+			goto err;
+		}
 		i++;
 	}
 
+err:
+	if (ret)
+		of_node_put(child);
+
+	of_node_put(node);
 	return ret;
 }

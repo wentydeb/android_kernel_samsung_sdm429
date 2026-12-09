@@ -1,13 +1,6 @@
-/* Copyright (c) 2018-2019 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2018-2019 The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt)	"QG-K: %s: " fmt, __func__
@@ -88,10 +81,20 @@ static struct qg_sdam_info sdam_info[] = {
 		.offset = QG_SDAM_ESR_DISCHARGE_SF_OFFSET,
 		.length = 2,
 	},
+	[SDAM_BATT_AGE_LEVEL] = {
+		.name   = "SDAM_BATT_AGE_LEVEL_OFFSET",
+		.offset = QG_SDAM_BATT_AGE_LEVEL_OFFSET,
+		.length = 1,
+	},
 	[SDAM_MAGIC] = {
 		.name	= "SDAM_MAGIC_OFFSET",
 		.offset = QG_SDAM_MAGIC_OFFSET,
 		.length = 4,
+	},
+	[SDAM_FLASH_OCV] = {
+		.name	= "SDAM_FLASH_OCV_OFFSET",
+		.offset = QG_SDAM_FLASH_OCV_OFFSET,
+		.length = 1,
 	},
 };
 

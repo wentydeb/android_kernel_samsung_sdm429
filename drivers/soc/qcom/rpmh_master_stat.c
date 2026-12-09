@@ -1,14 +1,7 @@
-/* Copyright (c) 2017-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+// SPDX-License-Identifier: GPL-2.0-only
+
+/*
+ * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt) "%s: " fmt, KBUILD_MODNAME
@@ -23,8 +16,8 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/uaccess.h>
+#include <linux/soc/qcom/smem.h>
 #include <asm/arch_timer.h>
-#include <soc/qcom/smem.h>
 #include "rpmh_master_stat.h"
 
 #define UNIT_DIST 0x14
@@ -41,6 +34,7 @@ enum master_smem_id {
 	SLPI,
 	GPU,
 	DISPLAY,
+	SLPI_ISLAND = 613,
 };
 
 enum master_pid {
@@ -58,8 +52,7 @@ enum profile_data {
 	POWER_UP_END,
 	POWER_DOWN_END,
 	POWER_UP_START,
-	ALT_UNIT,
-	NUM_UNIT = ALT_UNIT,
+	NUM_UNIT,
 };
 
 struct msm_rpmh_master_data {
@@ -71,8 +64,10 @@ struct msm_rpmh_master_data {
 static const struct msm_rpmh_master_data rpmh_masters[] = {
 	{"MPSS", MPSS, PID_MPSS},
 	{"ADSP", ADSP, PID_ADSP},
+	{"ADSP_ISLAND", SLPI_ISLAND, PID_ADSP},
 	{"CDSP", CDSP, PID_CDSP},
 	{"SLPI", SLPI, PID_SLPI},
+	{"SLPI_ISLAND", SLPI_ISLAND, PID_SLPI},
 	{"GPU", GPU, PID_GPU},
 	{"DISPLAY", DISPLAY, PID_DISPLAY},
 };
@@ -97,7 +92,6 @@ struct rpmh_master_stats_prv_data {
 
 static struct msm_rpmh_master_stats apss_master_stats;
 static void __iomem *rpmh_unit_base;
-static uint32_t use_alt_unit;
 
 static DEFINE_MUTEX(rpmh_stats_mutex);
 
@@ -105,7 +99,7 @@ static ssize_t msm_rpmh_master_stats_print_data(char *prvbuf, ssize_t length,
 				struct msm_rpmh_master_stats *record,
 				const char *name)
 {
-	uint64_t temp_accumulated_duration = record->accumulated_duration;
+	uint64_t accumulated_duration = record->accumulated_duration;
 	/*
 	 * If a master is in sleep when reading the sleep stats from SMEM
 	 * adjust the accumulated sleep duration to show actual sleep time.
@@ -113,18 +107,18 @@ static ssize_t msm_rpmh_master_stats_print_data(char *prvbuf, ssize_t length,
 	 * the purpose of computing battery utilization.
 	 */
 	if (record->last_entered > record->last_exited)
-		temp_accumulated_duration +=
+		accumulated_duration +=
 				(arch_counter_get_cntvct()
 				- record->last_entered);
 
-	return snprintf(prvbuf, length, "%s\n\tVersion:0x%x\n"
+	return scnprintf(prvbuf, length, "%s\n\tVersion:0x%x\n"
 			"\tSleep Count:0x%x\n"
 			"\tSleep Last Entered At:0x%llx\n"
 			"\tSleep Last Exited At:0x%llx\n"
 			"\tSleep Accumulated Duration:0x%llx\n\n",
 			name, record->version_id, record->counts,
 			record->last_entered, record->last_exited,
-			temp_accumulated_duration);
+			accumulated_duration);
 }
 
 static ssize_t msm_rpmh_master_stats_show(struct kobject *kobj,
@@ -132,7 +126,6 @@ static ssize_t msm_rpmh_master_stats_show(struct kobject *kobj,
 {
 	ssize_t length;
 	int i = 0;
-	unsigned int size = 0;
 	struct msm_rpmh_master_stats *record = NULL;
 
 	mutex_lock(&rpmh_stats_mutex);
@@ -145,9 +138,9 @@ static ssize_t msm_rpmh_master_stats_show(struct kobject *kobj,
 	/* Read SMEM data written by other masters */
 
 	for (i = 0; i < ARRAY_SIZE(rpmh_masters); i++) {
-		record = (struct msm_rpmh_master_stats *) smem_get_entry(
-					rpmh_masters[i].smem_id, &size,
-					rpmh_masters[i].pid, 0);
+		record = (struct msm_rpmh_master_stats *) qcom_smem_get(
+					rpmh_masters[i].pid,
+					rpmh_masters[i].smem_id, NULL);
 		if (!IS_ERR_OR_NULL(record) && (PAGE_SIZE - length > 0))
 			length += msm_rpmh_master_stats_print_data(
 					buf + length, PAGE_SIZE - length,
@@ -180,17 +173,6 @@ void msm_rpmh_master_stats_update(void)
 		return;
 
 	for (i = POWER_DOWN_END; i < NUM_UNIT; i++) {
-		if (i == use_alt_unit) {
-			profile_unit[i].value = readl_relaxed(
-						rpmh_unit_base + GET_ADDR(
-						REG_DATA_LO, ALT_UNIT));
-			profile_unit[i].value |= ((uint64_t)
-						readl_relaxed(
-						rpmh_unit_base + GET_ADDR(
-						REG_DATA_HI, ALT_UNIT)) << 32);
-			continue;
-		}
-
 		profile_unit[i].valid = readl_relaxed(rpmh_unit_base +
 						GET_ADDR(REG_VALID, i));
 
@@ -219,9 +201,6 @@ static int msm_rpmh_master_stats_probe(struct platform_device *pdev)
 	struct kobject *rpmh_master_stats_kobj = NULL;
 	int ret = -ENOMEM;
 
-	if (!pdev)
-		return -EINVAL;
-
 	prvdata = devm_kzalloc(&pdev->dev, sizeof(*prvdata), GFP_KERNEL);
 	if (!prvdata)
 		return ret;
@@ -246,12 +225,6 @@ static int msm_rpmh_master_stats_probe(struct platform_device *pdev)
 		goto fail_sysfs;
 	}
 
-	ret = of_property_read_u32(pdev->dev.of_node,
-					"qcom,use-alt-unit",
-					&use_alt_unit);
-	if (ret)
-		use_alt_unit = -1;
-
 	rpmh_unit_base = of_iomap(pdev->dev.of_node, 0);
 	if (!rpmh_unit_base) {
 		pr_err("Failed to get rpmh_unit_base\n");
@@ -273,9 +246,6 @@ fail_sysfs:
 static int msm_rpmh_master_stats_remove(struct platform_device *pdev)
 {
 	struct rpmh_master_stats_prv_data *prvdata;
-
-	if (!pdev)
-		return -EINVAL;
 
 	prvdata = (struct rpmh_master_stats_prv_data *)
 				platform_get_drvdata(pdev);

@@ -1,17 +1,10 @@
-/* Copyright (c) 2016-2018 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2016-2018, 2020, The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt) "SMB138X: %s: " fmt, __func__
 
+#include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/iio/consumer.h>
 #include <linux/module.h>
@@ -102,25 +95,62 @@ struct smb_dt_props {
 
 struct smb138x {
 	struct smb_charger	chg;
+	struct dentry		*dfs_root;
 	struct smb_dt_props	dt;
 	struct power_supply	*parallel_psy;
 	u32			wa_flags;
 };
 
 static int __debug_mask;
-module_param_named(
-	debug_mask, __debug_mask, int, 0600
-);
 
 static int __try_sink_enabled;
-module_param_named(
-	try_sink_enabled, __try_sink_enabled, int, 0600
-);
+static ssize_t try_sink_enabled_show(struct device *dev, struct device_attribute
+				     *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", __try_sink_enabled);
+}
+
+static ssize_t try_sink_enabled_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (kstrtos32(buf, 0, &val))
+		return -EINVAL;
+
+	__try_sink_enabled = val;
+
+	return count;
+}
+static DEVICE_ATTR_RW(try_sink_enabled);
 
 static int __audio_headset_drp_wait_ms = 100;
-	module_param_named(
-	audio_headset_drp_wait_ms, __audio_headset_drp_wait_ms, int, 0600
-);
+static ssize_t audio_headset_drp_wait_ms_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", __audio_headset_drp_wait_ms);
+}
+
+static ssize_t audio_headset_drp_wait_ms_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (kstrtos32(buf, 0, &val))
+		return -EINVAL;
+
+	__audio_headset_drp_wait_ms = val;
+
+	return count;
+}
+static DEVICE_ATTR_RW(audio_headset_drp_wait_ms);
+
+static struct attribute *smb138x_attrs[] = {
+	&dev_attr_try_sink_enabled.attr,
+	&dev_attr_audio_headset_drp_wait_ms.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(smb138x);
 
 static irqreturn_t smb138x_handle_slave_chg_state_change(int irq, void *data)
 {
@@ -439,8 +469,8 @@ static int smb138x_usb_main_set_prop(struct power_supply *psy,
 }
 
 static const struct power_supply_desc usb_main_psy_desc = {
-	.name           = "main",
-	.type           = POWER_SUPPLY_TYPE_MAIN,
+	.name		= "main",
+	.type		= POWER_SUPPLY_TYPE_MAIN,
 	.properties     = smb138x_usb_main_props,
 	.num_properties = ARRAY_SIZE(smb138x_usb_main_props),
 	.get_property   = smb138x_usb_main_get_prop,
@@ -775,7 +805,7 @@ static int smb138x_set_parallel_suspend(struct smb138x *chip, bool suspend)
 				 suspend ? 0 : WDOG_TIMER_EN_BIT);
 	if (rc < 0) {
 		pr_err("Couldn't %s watchdog rc=%d\n",
-		       suspend ? "disable" : "enable", rc);
+			suspend ? "disable" : "enable", rc);
 		suspend = true;
 	}
 
@@ -783,7 +813,7 @@ static int smb138x_set_parallel_suspend(struct smb138x *chip, bool suspend)
 				 suspend ? USBIN_SUSPEND_BIT : 0);
 	if (rc < 0) {
 		pr_err("Couldn't %s parallel charger rc=%d\n",
-		       suspend ? "suspend" : "resume", rc);
+			suspend ? "suspend" : "resume", rc);
 		return rc;
 	}
 
@@ -1532,7 +1562,7 @@ static int smb138x_request_interrupts(struct smb138x *chip)
 			rc = smb138x_request_interrupt(chip, child, name);
 			if (rc < 0) {
 				pr_err("Couldn't request interrupt %s rc=%d\n",
-				       name, rc);
+					name, rc);
 				return rc;
 			}
 		}
@@ -1549,12 +1579,34 @@ static void smb138x_free_interrupts(struct smb_charger *chg)
 		if (smb138x_irqs[i].irq > 0) {
 			if (smb138x_irqs[i].wake)
 				disable_irq_wake(smb138x_irqs[i].irq);
-
-			devm_free_irq(chg->dev, smb138x_irqs[i].irq,
-					smb138x_irqs[i].irq_data);
 		}
 	}
 }
+
+#ifdef CONFIG_DEBUG_FS
+static void smb138x_create_debugfs(struct smb138x *chip)
+{
+	struct dentry *entry;
+
+	chip->dfs_root = debugfs_create_dir("smb138x", NULL);
+	if (IS_ERR_OR_NULL(chip->dfs_root)) {
+		pr_err("Failed to create debugfs directory rc=%ld\n",
+				(long)chip->dfs_root);
+		return;
+	}
+
+	entry = debugfs_create_u32("debug_mask", 0600, chip->dfs_root,
+				&__debug_mask);
+	if (IS_ERR_OR_NULL(entry)) {
+		pr_err("Failed to create debug_mask rc=%ld\n", (long)entry);
+		debugfs_remove_recursive(chip->dfs_root);
+	}
+}
+#else
+static void smb138x_create_debugfs(struct smb138x *chip)
+{
+}
+#endif
 
 /*********
  * PROBE *
@@ -1604,7 +1656,8 @@ static int smb138x_master_probe(struct smb138x *chip)
 			goto cleanup;
 		}
 
-		chg->extcon->mutually_exclusive = smblib_extcon_exclusive;
+		extcon_set_mutually_exclusive(chg->extcon,
+						smblib_extcon_exclusive);
 		rc = devm_extcon_dev_register(chg->dev, chg->extcon);
 		if (rc < 0) {
 			dev_err(chg->dev, "failed to register extcon device rc=%d\n",
@@ -1629,6 +1682,8 @@ static int smb138x_master_probe(struct smb138x *chip)
 		}
 	}
 
+	smb138x_create_debugfs(chip);
+
 	rc = smb138x_init_usb_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize usb psy rc=%d\n", rc);
@@ -1638,6 +1693,12 @@ static int smb138x_master_probe(struct smb138x *chip)
 	rc = smb138x_init_usb_main_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize main usb psy rc=%d\n", rc);
+		goto cleanup;
+	}
+
+	rc = sysfs_create_groups(&chg->dev->kobj, smb138x_groups);
+	if (rc < 0) {
+		pr_err("Failed to create sysfs files rc=%d\n", rc);
 		goto cleanup;
 	}
 
@@ -1848,6 +1909,11 @@ cleanup:
 
 static int smb138x_remove(struct platform_device *pdev)
 {
+	struct smb138x *chip = platform_get_drvdata(pdev);
+	struct smb_charger *chg = &chip->chg;
+
+	sysfs_remove_groups(&chg->dev->kobj, smb138x_groups);
+	debugfs_remove_recursive(chip->dfs_root);
 	platform_set_drvdata(pdev, NULL);
 	return 0;
 }
@@ -1873,7 +1939,6 @@ static void smb138x_shutdown(struct platform_device *pdev)
 static struct platform_driver smb138x_driver = {
 	.driver	= {
 		.name		= "qcom,smb138x-charger",
-		.owner		= THIS_MODULE,
 		.of_match_table	= match_table,
 	},
 	.probe		= smb138x_probe,

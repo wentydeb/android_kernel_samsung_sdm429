@@ -1,25 +1,15 @@
-/* Copyright (c) 2010-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2010-2019, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
-#include <linux/export.h>
-#include <linux/kernel.h>
-#include <linux/hrtimer.h>
 #include <linux/devfreq_cooling.h>
-#include <linux/pm_opp.h>
+#include <linux/slab.h>
+#include <linux/msm_kgsl.h>
 
-#include "kgsl.h"
-#include "kgsl_pwrscale.h"
 #include "kgsl_device.h"
+#include "kgsl_pwrscale.h"
 #include "kgsl_trace.h"
 
 /*
@@ -393,6 +383,7 @@ static bool popp_stable(struct kgsl_device *device)
 bool kgsl_popp_check(struct kgsl_device *device)
 {
 	int i;
+	unsigned int index;
 	struct kgsl_pwrscale *psc = &device->pwrscale;
 	struct kgsl_pwr_event *e;
 
@@ -404,9 +395,9 @@ bool kgsl_popp_check(struct kgsl_device *device)
 		clear_bit(POPP_PUSH, &psc->popp_state);
 		return false;
 	}
+	index = psc->history[KGSL_PWREVENT_STATE].index;
 
-	e = &psc->history[KGSL_PWREVENT_STATE].
-			events[psc->history[KGSL_PWREVENT_STATE].index];
+	e = &psc->history[KGSL_PWREVENT_STATE].events[index];
 	if (e->data == KGSL_STATE_SLUMBER)
 		e->duration = ktime_us_delta(ktime_get(), e->start);
 
@@ -874,7 +865,7 @@ int kgsl_busmon_get_cur_freq(struct device *dev, unsigned long *freq)
 static int opp_notify(struct notifier_block *nb,
 	unsigned long type, void *in_opp)
 {
-	int result = -EINVAL, level, min_level, max_level;
+	int level, min_level, max_level;
 	struct kgsl_pwrctrl *pwr = container_of(nb, struct kgsl_pwrctrl, nb);
 	struct kgsl_device *device = container_of(pwr,
 			struct kgsl_device, pwrctrl);
@@ -883,21 +874,21 @@ static int opp_notify(struct notifier_block *nb,
 	unsigned long min_freq = 0, max_freq = pwr->pwrlevels[0].gpu_freq;
 
 	if (type != OPP_EVENT_ENABLE && type != OPP_EVENT_DISABLE)
-		return result;
+		return -EINVAL;
 
-	rcu_read_lock();
 	opp = dev_pm_opp_find_freq_floor(dev, &max_freq);
-	if (IS_ERR(opp)) {
-		rcu_read_unlock();
+	if (IS_ERR(opp))
 		return PTR_ERR(opp);
-	}
+
+	dev_pm_opp_put(opp);
 
 	opp = dev_pm_opp_find_freq_ceil(dev, &min_freq);
 	if (IS_ERR(opp))
 		min_freq = pwr->pwrlevels[pwr->min_pwrlevel].gpu_freq;
+	else
+		dev_pm_opp_put(opp);
 
-	rcu_read_unlock();
-
+	trace_kgsl_opp_notify(min_freq, max_freq);
 	mutex_lock(&device->mutex);
 
 	max_level = pwr->thermal_pwrlevel;
@@ -911,65 +902,24 @@ static int opp_notify(struct notifier_block *nb,
 			min_level = level;
 	}
 
-	pwr->thermal_pwrlevel = max_level;
 	pwr->thermal_pwrlevel_floor = min_level;
 
-	/* Update the current level using the new limit */
-	kgsl_pwrctrl_pwrlevel_change(device, pwr->active_pwrlevel);
 	mutex_unlock(&device->mutex);
+
+	if (kgsl_pwr_limits_set_freq(pwr->cooling_pwr_limit,
+			pwr->pwrlevels[max_level].gpu_freq)) {
+		dev_err(device->dev,
+				"Failed to set cooling thermal limit via limits fw\n");
+		mutex_lock(&device->mutex);
+		pwr->thermal_pwrlevel = max_level;
+		/* Update the current level using the new limit */
+		kgsl_pwrctrl_pwrlevel_change(device, pwr->active_pwrlevel);
+		mutex_unlock(&device->mutex);
+	}
 
 	return 0;
 }
 
-/*
- * kgsl_opp_add_notifier - add a fine grained notifier.
- * @dev: The device
- * @nb: Notifier block that will receive updates.
- *
- * Add a notifier to receive GPU OPP_EVENT_* events
- * from the OPP framework.
- */
-static int kgsl_opp_add_notifier(struct device *dev,
-		struct notifier_block *nb)
-{
-	struct srcu_notifier_head *nh;
-	int ret = 0;
-
-	rcu_read_lock();
-	nh = dev_pm_opp_get_notifier(dev);
-	if (IS_ERR(nh))
-		ret = PTR_ERR(nh);
-	rcu_read_unlock();
-	if (!ret)
-		ret = srcu_notifier_chain_register(nh, nb);
-
-	return ret;
-}
-
-/*
- * kgsl_opp_remove_notifier - remove registered opp event notifier.
- * @dev: The device
- * @nb: Notifier block that will receive updates.
- *
- * Remove gpu notifier that receives GPU OPP_EVENT_* events
- * from the OPP framework.
- */
-static int kgsl_opp_remove_notifier(struct device *dev,
-		struct notifier_block *nb)
-{
-	struct srcu_notifier_head *nh;
-	int ret = 0;
-
-	rcu_read_lock();
-	nh = dev_pm_opp_get_notifier(dev);
-	if (IS_ERR(nh))
-		ret = PTR_ERR(nh);
-	rcu_read_unlock();
-	if (!ret)
-		ret = srcu_notifier_chain_unregister(nh, nb);
-
-	return ret;
-}
 
 /*
  * kgsl_pwrscale_init - Initialize pwrscale.
@@ -984,7 +934,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	struct kgsl_pwrscale *pwrscale;
 	struct kgsl_pwrctrl *pwr;
 	struct devfreq *devfreq;
-	struct devfreq *bus_devfreq;
+	struct devfreq *bus_devfreq = NULL;
 	struct msm_adreno_extended_profile *gpu_profile;
 	struct devfreq_dev_profile *profile;
 	struct devfreq_msm_adreno_tz_data *data;
@@ -1002,7 +952,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 
 	pwr->nb.notifier_call = opp_notify;
 
-	kgsl_opp_add_notifier(dev, &pwr->nb);
+	dev_pm_opp_register_notifier(dev, &pwr->nb);
 
 	srcu_init_notifier_head(&pwrscale->nh);
 
@@ -1052,8 +1002,8 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 					kgsl_pwrscale_midframe_timer;
 			kgsl_midframe->device = device;
 		} else
-			KGSL_PWR_ERR(device,
-				"Failed to enable-midframe-timer feature\n");
+			dev_err(device->dev,
+				     "Failed to enable-midframe-timer feature\n");
 	}
 
 	/*
@@ -1072,6 +1022,9 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		data->bus.ib = &pwr->bus_ib[0];
 		data->bus.index = &pwr->bus_index[0];
 		data->bus.width = pwr->bus_width;
+		if (!kgsl_of_property_read_ddrtype(device->pdev->dev.of_node,
+			"qcom,bus-accesses", &data->bus.max))
+			data->bus.floating = false;
 	} else
 		data->bus.num = 0;
 
@@ -1095,9 +1048,26 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		pwrscale->bus_profile.profile.freq_table
 					= pwrscale->freq_table;
 
-		bus_devfreq = devfreq_add_device(device->busmondev,
-			&pwrscale->bus_profile.profile, "gpubw_mon", NULL);
-		if (!IS_ERR(bus_devfreq))
+		/*
+		 * This is needed because devfreq expects the device
+		 * to have an opp table handle to calculate the min/max
+		 * frequency.
+		 */
+		ret = dev_pm_opp_of_add_table(device->busmondev);
+		/*
+		 * Disable OPP which are not supported as per GPU freq plan.
+		 * This is need to ensure freq_table specified in bus_profile
+		 * above matches OPP table.
+		 */
+		kgsl_pwrctrl_disable_unused_opp(device, device->busmondev);
+		if (!ret)
+			bus_devfreq = devfreq_add_device(device->busmondev,
+				&pwrscale->bus_profile.profile, "gpubw_mon",
+				NULL);
+
+		if (IS_ERR_OR_NULL(bus_devfreq))
+			dev_err(device->dev, "Bus scaling not enabled\n");
+		else
 			pwrscale->gpu_profile.bus_devfreq = bus_devfreq;
 	}
 
@@ -1117,8 +1087,8 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 
 	/* history tracking */
 	for (i = 0; i < KGSL_PWREVENT_MAX; i++) {
-		pwrscale->history[i].events = kzalloc(
-				pwrscale->history[i].size *
+		pwrscale->history[i].events = kcalloc(
+				pwrscale->history[i].size,
 				sizeof(struct kgsl_pwr_event), GFP_KERNEL);
 		pwrscale->history[i].type = i;
 	}
@@ -1162,7 +1132,7 @@ void kgsl_pwrscale_close(struct kgsl_device *device)
 	kgsl_midframe = NULL;
 	device->pwrscale.devfreqptr = NULL;
 	srcu_cleanup_notifier_head(&device->pwrscale.nh);
-	kgsl_opp_remove_notifier(&device->pdev->dev, &pwr->nb);
+	dev_pm_opp_unregister_notifier(&device->pdev->dev, &pwr->nb);
 	for (i = 0; i < KGSL_PWREVENT_MAX; i++)
 		kfree(pwrscale->history[i].events);
 }

@@ -1,19 +1,12 @@
-/* Copyright (c) 2016-2017, 2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2016-2019, The Linux Foundation. All rights reserved.
  */
 
 #ifndef _IPAHAL_H_
 #define _IPAHAL_H_
 
-#include <linux/msm_ipa.h>
+#include "../ipa_defs.h"
 #include "../../ipa_common_i.h"
 
 /*
@@ -444,6 +437,7 @@ enum ipahal_pkt_status_exception {
 	 */
 	IPAHAL_PKT_STATUS_EXCEPTION_NAT,
 	IPAHAL_PKT_STATUS_EXCEPTION_IPV6CT,
+	IPAHAL_PKT_STATUS_EXCEPTION_CSUM,
 	IPAHAL_PKT_STATUS_EXCEPTION_MAX,
 };
 
@@ -535,6 +529,7 @@ enum ipahal_pkt_status_nat_type {
  *  the global flt tbl? (if not, then the per endp tables)
  * @flt_ret_hdr: Retain header in filter rule flag: Does matching flt rule
  *  specifies to retain header?
+ *  Starting IPA4.5, this will be true only if packet has L2 header.
  * @flt_miss: Filtering miss flag: Was their a filtering rule miss?
  *   In case of miss, all flt info to be ignored
  * @rt_local: Route table location flag: Does matching rt rule belongs to
@@ -560,6 +555,14 @@ enum ipahal_pkt_status_nat_type {
  * @rt_tbl_idx: Index of rt tbl that contains the rule on which was a match
  * @seq_num: Per source endp unique packet sequence number
  * @frag_rule: Frag rule index in H/W frag table in case of frag hit
+ * @frag_rule_idx: Frag rule index value.
+ * @tbl_idx: Table index valid or not.
+ * @src_ip_addr: Source packet IP address.
+ * @dest_ip_addr: Destination packet IP address.
+ * @protocol: Protocal number.
+ * @ip_id: IP packet IP ID number.
+ * @tlated_ip_addr: IP address.
+ * @ip_cksum_diff: IP packet checksum difference.
  */
 struct ipahal_pkt_status {
 	u64 tag_info;
@@ -591,6 +594,30 @@ struct ipahal_pkt_status {
 	u8 rt_tbl_idx;
 	u8 seq_num;
 	u8 frag_rule;
+	u8 frag_rule_idx;
+	bool tbl_idx;
+	u32 src_ip_addr;
+	u32 dest_ip_addr;
+	u8 protocol;
+	u16 ip_id;
+	u32 tlated_ip_addr;
+	u16 ip_cksum_diff;
+
+};
+
+/*
+ * struct ipahal_pkt_status_thin - this struct is used to parse only
+ *  a few fields from the status packet, needed for LAN optimization.
+ * @exception: The first exception that took place.
+ * @metadata: meta data value used by packet
+ * @endp_src_idx: Source end point index.
+ * @ucp: UC Processing flag
+ */
+struct ipahal_pkt_status_thin {
+	enum ipahal_pkt_status_exception exception;
+	u32 metadata;
+	u8 endp_src_idx;
+	bool ucp;
 };
 
 /*
@@ -605,6 +632,17 @@ u32 ipahal_pkt_status_get_size(void);
  */
 void ipahal_pkt_status_parse(const void *unparsed_status,
 	struct ipahal_pkt_status *status);
+
+/*
+ * ipahal_pkt_status_parse_thin() - Parse some of the packet status fields
+ * for specific usage in the LAN rx data path where parsing needs to be done
+ * but only for specific fields.
+ * @unparsed_status: Pointer to H/W format of the packet status as read from HW
+ * @status: Pointer to pre-allocated buffer where the parsed info will be
+ * stored
+ */
+void ipahal_pkt_status_parse_thin(const void *unparsed_status,
+	struct ipahal_pkt_status_thin *status);
 
 /*
  * ipahal_pkt_status_exception_str() - returns string represents exception type
@@ -636,14 +674,16 @@ void ipahal_cp_hdr_to_hw_buff(void *base, u32 offset, u8 *hdr, u32 hdr_len);
  * @offset_entry: offset from hdr_base_addr in table
  * @l2tp_params: l2tp parameters
  * @generic_params: generic proc_ctx params
+ * @is_64: Indicates whether header base address/dma base address is 64 bit.
  */
 int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
 		void *base, u32 offset, u32 hdr_len,
 		bool is_hdr_proc_ctx, dma_addr_t phys_base,
-		u32 hdr_base_addr,
+		u64 hdr_base_addr,
 		struct ipa_hdr_offset_entry *offset_entry,
 		struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
-		struct ipa_eth_II_to_eth_II_ex_procparams *generic_params);
+		struct ipa_eth_II_to_eth_II_ex_procparams *generic_params,
+		bool is_64);
 
 /*
  * ipahal_get_proc_ctx_needed_len() - calculates the needed length for addition
@@ -652,16 +692,6 @@ int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
  *	IPA_HDR_PROC_ETHII_TO_ETHII etc.)
  */
 int ipahal_get_proc_ctx_needed_len(enum ipa_hdr_proc_type type);
-
-/*
- * Get IPA Data Processing Star image memory size at IPA SRAM
- */
-u32 ipahal_get_dps_img_mem_size(void);
-
-/*
- * Get IPA Header Processing Star image memory size at IPA SRAM
- */
-u32 ipahal_get_hps_img_mem_size(void);
 
 int ipahal_init(enum ipa_hw_type ipa_hw_type, void __iomem *base,
 	struct device *ipa_pdev);

@@ -1,13 +1,6 @@
-/* Copyright (c) 2014-2016, Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2014-2016, 2018-2019, Linux Foundation. All rights reserved.
  */
 
 #include <linux/clk.h>
@@ -72,7 +65,7 @@ ssize_t bw_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
-DEVICE_ATTR(bw, 0600, bw_show, bw_store);
+DEVICE_ATTR_RW(bw);
 
 struct static_rules_type {
 	int num_rules;
@@ -390,7 +383,7 @@ exit_flush_clk_data:
 		node->node_bw[ctx].cur_clk_hz = 0;
 
 	if (nodeclk)
-		nodeclk->dirty = 0;
+		nodeclk->dirty = false;
 	return ret;
 }
 
@@ -459,10 +452,8 @@ void *msm_bus_realloc_devmem(struct device *dev, void *p, size_t old_size,
 		copy_size = new_size;
 
 	ret = devm_kzalloc(dev, new_size, flags);
-	if (!ret) {
-		MSM_BUS_ERR("%s: Error Reallocating memory", __func__);
+	if (!ret)
 		goto exit_realloc_devmem;
-	}
 
 	memcpy(ret, p, copy_size);
 	devm_kfree(dev, p);
@@ -478,6 +469,9 @@ static void msm_bus_fab_init_noc_ops(struct msm_bus_node_device_type *bus_dev)
 		break;
 	case MSM_BUS_BIMC:
 		msm_bus_bimc_set_ops(bus_dev);
+		break;
+	case MSM_BUS_QNOC:
+		msm_bus_qnoc_set_ops(bus_dev);
 		break;
 	default:
 		MSM_BUS_ERR("%s: Invalid Bus type", __func__);
@@ -699,7 +693,6 @@ static int msm_bus_fabric_init(struct device *dev,
 	fabdev = devm_kzalloc(dev, sizeof(struct msm_bus_fab_device_type),
 								GFP_KERNEL);
 	if (!fabdev) {
-		MSM_BUS_ERR("Fabric alloc failed\n");
 		ret = -ENOMEM;
 		goto exit_fabric_init;
 	}
@@ -772,10 +765,8 @@ static int msm_bus_init_clk(struct device *bus_dev,
 		node_dev->node_qos_clks = devm_kzalloc(bus_dev,
 			(node_dev->num_node_qos_clks * sizeof(struct nodeclk)),
 			GFP_KERNEL);
-		if (!node_dev->node_qos_clks) {
-			dev_err(bus_dev, "Failed to alloc memory for qos clk");
+		if (!node_dev->node_qos_clks)
 			return -ENOMEM;
-		}
 
 		for (i = 0; i < pdata->num_node_qos_clks; i++) {
 			node_dev->node_qos_clks[i].clk =
@@ -811,8 +802,8 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 
 	if (!bus_node || !pdata) {
 		ret = -ENXIO;
-		MSM_BUS_ERR("%s: Invalid pointers pdata %p, bus_node %p",
-			__func__, pdata, bus_node);
+		MSM_BUS_ERR("%s: NULL pointers for pdata or bus_node",
+			__func__);
 		goto exit_copy_node_info;
 	}
 
@@ -832,6 +823,9 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 	node_info->qos_params.mode = pdata_node_info->qos_params.mode;
 	node_info->qos_params.prio1 = pdata_node_info->qos_params.prio1;
 	node_info->qos_params.prio0 = pdata_node_info->qos_params.prio0;
+	node_info->qos_params.prio_dflt = pdata_node_info->qos_params.prio_dflt;
+	node_info->qos_params.urg_fwd_en =
+				pdata_node_info->qos_params.urg_fwd_en;
 	node_info->qos_params.reg_prio1 = pdata_node_info->qos_params.reg_prio1;
 	node_info->qos_params.reg_prio0 = pdata_node_info->qos_params.reg_prio0;
 	node_info->qos_params.prio_lvl = pdata_node_info->qos_params.prio_lvl;
@@ -901,10 +895,10 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		goto exit_copy_node_info;
 	}
 
-	node_info->black_listed_connections = devm_kzalloc(bus_dev,
+	node_info->bl_cons = devm_kzalloc(bus_dev,
 			pdata_node_info->num_blist * sizeof(int),
 			GFP_KERNEL);
-	if (!node_info->black_listed_connections) {
+	if (!node_info->bl_cons) {
 		MSM_BUS_ERR("%s:Bus black list connections alloc failed\n",
 					__func__);
 		devm_kfree(bus_dev, node_info->black_connections);
@@ -914,8 +908,8 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		goto exit_copy_node_info;
 	}
 
-	memcpy(node_info->black_listed_connections,
-		pdata_node_info->black_listed_connections,
+	memcpy(node_info->bl_cons,
+		pdata_node_info->bl_cons,
 		sizeof(int) * pdata_node_info->num_blist);
 
 	node_info->qport = devm_kzalloc(bus_dev,
@@ -925,7 +919,7 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		MSM_BUS_ERR("%s:Bus qport allocation failed\n", __func__);
 		devm_kfree(bus_dev, node_info->dev_connections);
 		devm_kfree(bus_dev, node_info->connections);
-		devm_kfree(bus_dev, node_info->black_listed_connections);
+		devm_kfree(bus_dev, node_info->bl_cons);
 		ret = -ENOMEM;
 		goto exit_copy_node_info;
 	}
@@ -947,8 +941,8 @@ static struct device *msm_bus_device_init(
 	int ret = 0;
 
 	/**
-	* Init here so we can use devm calls
-	*/
+	 * Init here so we can use devm calls
+	 */
 
 	bus_node = kzalloc(sizeof(struct msm_bus_node_device_type), GFP_KERNEL);
 	if (!bus_node) {
@@ -1048,15 +1042,15 @@ static int msm_bus_setup_dev_conn(struct device *bus_dev, void *data)
 	for (j = 0; j < bus_node->node_info->num_blist; j++) {
 		bus_node->node_info->black_connections[j] =
 			bus_find_device(&msm_bus_type, NULL,
-				(void *)&bus_node->node_info->
-				black_listed_connections[j],
+			(void *)
+			&bus_node->node_info->bl_cons[j],
 				msm_bus_device_match_adhoc);
 
 		if (!bus_node->node_info->black_connections[j]) {
 			MSM_BUS_ERR("%s: Error finding conn %d for device %d\n",
-				__func__, bus_node->node_info->
-				black_listed_connections[j],
-				bus_node->node_info->id);
+			__func__,
+			bus_node->node_info->bl_cons[j],
+			bus_node->node_info->id);
 			ret = -ENODEV;
 			goto exit_setup_dev_conn;
 		}
@@ -1123,8 +1117,9 @@ static int msm_bus_device_probe(struct platform_device *pdev)
 	if (pdev->dev.of_node)
 		pdata = msm_bus_of_to_pdata(pdev);
 	else {
-		pdata = (struct msm_bus_device_node_registration *)pdev->
-			dev.platform_data;
+		pdata =
+		(struct msm_bus_device_node_registration *)
+		pdev->dev.platform_data;
 	}
 
 	if (IS_ERR_OR_NULL(pdata)) {
@@ -1232,7 +1227,6 @@ static struct platform_driver msm_bus_rules_driver = {
 	.remove = msm_bus_device_rules_remove,
 	.driver = {
 		.name = "msm_bus_rules_device",
-		.owner = THIS_MODULE,
 		.of_match_table = rules_match,
 	},
 };
@@ -1247,7 +1241,6 @@ static struct platform_driver msm_bus_device_driver = {
 	.remove = msm_bus_device_remove,
 	.driver = {
 		.name = "msm_bus_device",
-		.owner = THIS_MODULE,
 		.of_match_table = fabric_match,
 	},
 };

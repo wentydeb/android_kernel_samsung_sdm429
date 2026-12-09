@@ -1,14 +1,6 @@
-/* Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
  */
 
 #ifndef _SDE_ROTATOR_R3_INTERNAL_H
@@ -180,6 +172,31 @@ struct sde_hw_rotator_ops {
 			struct sde_hw_rotator_context  *ctx,
 			enum   sde_rot_queue_prio       queue_id,
 			u32                             flags);
+
+	/**
+	 * get_pending_ts():
+	 *     Obtain current active timestamp from rotator hw
+	 * @rot:    HW Rotator structure
+	 * @ctx:    Rotator context
+	 * @ts:     current timestamp return from rot hw
+	 * Returns: true if context has pending requests
+	 */
+	int (*get_pending_ts)(
+			struct sde_hw_rotator *rot,
+			struct sde_hw_rotator_context *ctx,
+			u32 *ts);
+
+	/**
+	 * update_ts():
+	 *     Update rotator timestmap with given value
+	 * @rot:    HW Rotator structure
+	 * @q_id:   rotator queue id
+	 * @ts:     new timestamp for rotator
+	 */
+	void (*update_ts)(
+			struct sde_hw_rotator *rot,
+			u32 q_id,
+			u32 ts);
 };
 
 /**
@@ -314,7 +331,7 @@ struct sde_hw_rotator {
 
 	bool    dbgmem;
 	bool reset_hw_ts;
-	u32 last_hw_ts;
+	u32 last_hwts[ROT_QUEUE_MAX];
 	u32 koff_timeout;
 	u32 vid_trigger;
 	u32 cmd_trigger;

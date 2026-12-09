@@ -24,13 +24,6 @@
 #include <linux/timer.h>
 #include <linux/mod_devicetable.h>
 
-//+Bug 601075 ,  xuyanan.wt,20201118,add,sar sensor bringup
-/* Cap sensor report key, including cs0, cs1, cs2 and comb */
-#define KEY_CAP_CS0             0x270
-#define KEY_CAP_CS1             0x271
-#define KEY_CAP_CS2             0x272
-#define KEY_CAP_COMB            0x272
-//-Bug 601075 ,  xuyanan.wt,20201118,add,sar sensor bringup
 /**
  * struct input_value - input value representation
  * @type: type of value (EV_KEY, EV_ABS, etc)
@@ -41,6 +34,13 @@ struct input_value {
 	__u16 type;
 	__u16 code;
 	__s32 value;
+};
+
+enum input_clock_type {
+	INPUT_CLK_REAL = 0,
+	INPUT_CLK_MONO,
+	INPUT_CLK_BOOT,
+	INPUT_CLK_MAX
 };
 
 /**
@@ -124,6 +124,8 @@ struct input_value {
  * @vals: array of values queued in the current frame
  * @devres_managed: indicates that devices is managed with devres framework
  *	and needs not be explicitly unregistered or freed.
+ * @timestamp: storage for a timestamp set by input_set_timestamp called
+ *  by a driver
  */
 struct input_dev {
 	const char *name;
@@ -194,6 +196,8 @@ struct input_dev {
 	struct input_value *vals;
 
 	bool devres_managed;
+
+	ktime_t timestamp[INPUT_CLK_MAX];
 };
 #define to_input_dev(d) container_of(d, struct input_dev, dev)
 
@@ -239,6 +243,10 @@ struct input_dev {
 
 #if SW_MAX != INPUT_DEVICE_ID_SW_MAX
 #error "SW_MAX and INPUT_DEVICE_ID_SW_MAX do not match"
+#endif
+
+#if INPUT_PROP_MAX != INPUT_DEVICE_ID_PROP_MAX
+#error "INPUT_PROP_MAX and INPUT_DEVICE_ID_PROP_MAX do not match"
 #endif
 
 #define INPUT_DEVICE_ID_MATCH_DEVICE \
@@ -388,6 +396,9 @@ void input_close_device(struct input_handle *);
 
 int input_flush_device(struct input_handle *handle, struct file *file);
 
+void input_set_timestamp(struct input_dev *dev, ktime_t timestamp);
+ktime_t *input_get_timestamp(struct input_dev *dev);
+
 void input_event(struct input_dev *dev, unsigned int type, unsigned int code, int value);
 void input_inject_event(struct input_handle *handle, unsigned int type, unsigned int code, int value);
 
@@ -475,6 +486,9 @@ int input_scancode_to_scalar(const struct input_keymap_entry *ke,
 int input_get_keycode(struct input_dev *dev, struct input_keymap_entry *ke);
 int input_set_keycode(struct input_dev *dev,
 		      const struct input_keymap_entry *ke);
+
+bool input_match_device_id(const struct input_dev *dev,
+			   const struct input_device_id *id);
 
 void input_enable_softrepeat(struct input_dev *dev, int delay, int period);
 

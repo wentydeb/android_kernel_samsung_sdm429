@@ -1,13 +1,6 @@
-/* Copyright (c) 2017, 2018 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2017-2018, The Linux Foundation. All rights reserved.
  */
 
 #undef TRACE_SYSTEM
@@ -40,7 +33,6 @@ TRACE_EVENT(pil_event,
 		__get_str(fw_name))
 );
 
-#ifdef CONFIG_MSM_PIL
 TRACE_EVENT(pil_notif,
 
 	TP_PROTO(const char *event_name, unsigned long code,
@@ -65,9 +57,6 @@ TRACE_EVENT(pil_notif,
 		__entry->code,
 		__get_str(fw_name))
 );
-#else
-#define trace_pil_notif(event_name, code, fw_name) do { } while (0)
-#endif
 
 TRACE_EVENT(pil_func,
 

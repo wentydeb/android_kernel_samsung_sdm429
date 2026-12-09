@@ -1,4 +1,5 @@
-/* Copyright (c) 2011-2014, 2018, The Linux Foundation. All rights reserved.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (c) 2011-2014, 2018,2020 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -21,8 +22,6 @@
 #include <soc/qcom/camera2.h>
 #include <media/msm_cam_sensor.h>
 #include <media/v4l2-ioctl.h>
-
-#include <media/adsp-shmem-device.h>
 
 #define NO_SET_RATE -1
 #define INIT_RATE -2

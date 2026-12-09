@@ -1,16 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2013-2015,2017, The Linux Foundation. All rights reserved.
- * Copyright (c) 2017-2018, Paranoid Android.
- * Copyright (C) 2017-2018, Razer Inc.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Copyright (c) 2013-2015,2017,2019, The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt) "cpu-boost: " fmt
@@ -19,14 +9,32 @@
 #include <linux/init.h>
 #include <linux/cpufreq.h>
 #include <linux/cpu.h>
-#include <linux/kthread.h>
 #include <linux/sched.h>
-#include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/input.h>
 #include <linux/time.h>
+#include <linux/sysfs.h>
 
-#include <linux/sched/rt.h>
+#define cpu_boost_attr_rw(_name)		\
+static struct kobj_attribute _name##_attr =	\
+__ATTR(_name, 0644, show_##_name, store_##_name)
+
+#define show_one(file_name)			\
+static ssize_t show_##file_name			\
+(struct kobject *kobj, struct kobj_attribute *attr, char *buf)	\
+{								\
+	return scnprintf(buf, PAGE_SIZE, "%u\n", file_name);	\
+}
+
+#define store_one(file_name)					\
+static ssize_t store_##file_name				\
+(struct kobject *kobj, struct kobj_attribute *attr,		\
+const char *buf, size_t count)					\
+{								\
+								\
+	sscanf(buf, "%u", &file_name);				\
+	return count;						\
+}
 
 struct cpu_sync {
 	int cpu;
@@ -35,30 +43,31 @@ struct cpu_sync {
 };
 
 static DEFINE_PER_CPU(struct cpu_sync, sync_info);
+static struct workqueue_struct *cpu_boost_wq;
 
-static struct kthread_work input_boost_work;
+static struct work_struct input_boost_work;
 
 static bool input_boost_enabled;
 
 static unsigned int input_boost_ms = 40;
-module_param(input_boost_ms, uint, 0644);
+show_one(input_boost_ms);
+store_one(input_boost_ms);
+cpu_boost_attr_rw(input_boost_ms);
 
 static unsigned int sched_boost_on_input;
-module_param(sched_boost_on_input, uint, 0644);
+show_one(sched_boost_on_input);
+store_one(sched_boost_on_input);
+cpu_boost_attr_rw(sched_boost_on_input);
 
 static bool sched_boost_active;
 
 static struct delayed_work input_boost_rem;
 static u64 last_input_time;
+#define MIN_INPUT_INTERVAL (150 * USEC_PER_MSEC)
 
-// alex.naidis@paranoidandroid.co Rework scheduling setup - start
-static struct kthread_worker cpu_boost_worker;
-static struct task_struct *cpu_boost_worker_thread;
-// alex.naidis@paranoidandroid.co Rework scheduling setup - end
-
-#define MIN_INPUT_INTERVAL (100 * USEC_PER_MSEC)
-
-static int set_input_boost_freq(const char *buf, const struct kernel_param *kp)
+static ssize_t store_input_boost_freq(struct kobject *kobj,
+				      struct kobj_attribute *attr,
+				      const char *buf, size_t count)
 {
 	int i, ntokens = 0;
 	unsigned int val, cpu;
@@ -89,7 +98,7 @@ static int set_input_boost_freq(const char *buf, const struct kernel_param *kp)
 			return -EINVAL;
 
 		per_cpu(sync_info, cpu).input_boost_freq = val;
-		cp = strchr(cp, ' ');
+		cp = strnchr(cp, PAGE_SIZE - (cp - buf), ' ');
 		cp++;
 	}
 
@@ -102,10 +111,11 @@ check_enable:
 	}
 	input_boost_enabled = enabled;
 
-	return 0;
+	return count;
 }
 
-static int get_input_boost_freq(char *buf, const struct kernel_param *kp)
+static ssize_t show_input_boost_freq(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
 {
 	int cnt = 0, cpu;
 	struct cpu_sync *s;
@@ -119,11 +129,7 @@ static int get_input_boost_freq(char *buf, const struct kernel_param *kp)
 	return cnt;
 }
 
-static const struct kernel_param_ops param_ops_input_boost_freq = {
-	.set = set_input_boost_freq,
-	.get = get_input_boost_freq,
-};
-module_param_cb(input_boost_freq, &param_ops_input_boost_freq, NULL, 0644);
+cpu_boost_attr_rw(input_boost_freq);
 
 /*
  * The CPUFREQ_ADJUST notifier is used to override the current policy min to
@@ -192,12 +198,12 @@ static void do_input_boost_rem(struct work_struct *work)
 	if (sched_boost_active) {
 		ret = sched_set_boost(0);
 		if (ret)
-			pr_err("cpu-boost: HMP boost disable failed\n");
+			pr_err("cpu-boost: sched boost disable failed\n");
 		sched_boost_active = false;
 	}
 }
 
-static void do_input_boost(struct kthread_work *work)
+static void do_input_boost(struct work_struct *work)
 {
 	unsigned int i, ret;
 	struct cpu_sync *i_sync_info;
@@ -222,12 +228,13 @@ static void do_input_boost(struct kthread_work *work)
 	if (sched_boost_on_input > 0) {
 		ret = sched_set_boost(sched_boost_on_input);
 		if (ret)
-			pr_err("cpu-boost: HMP boost enable failed\n");
+			pr_err("cpu-boost: sched boost enable failed\n");
 		else
 			sched_boost_active = true;
 	}
 
-	schedule_delayed_work(&input_boost_rem, msecs_to_jiffies(input_boost_ms));
+	queue_delayed_work(cpu_boost_wq, &input_boost_rem,
+					msecs_to_jiffies(input_boost_ms));
 }
 
 static void cpuboost_input_event(struct input_handle *handle,
@@ -242,12 +249,10 @@ static void cpuboost_input_event(struct input_handle *handle,
 	if (now - last_input_time < MIN_INPUT_INTERVAL)
 		return;
 
-	if (queuing_blocked(&cpu_boost_worker, &input_boost_work))
+	if (work_pending(&input_boost_work))
 		return;
 
-	// alex.naidis@paranoidandroid.co Rework scheduling setup - start
-	kthread_queue_work(&cpu_boost_worker, &input_boost_work);
-	// alex.naidis@paranoidandroid.co Rework scheduling setup - end
+	queue_work(cpu_boost_wq, &input_boost_work);
 	last_input_time = ktime_to_us(ktime_get());
 }
 
@@ -322,39 +327,17 @@ static struct input_handler cpuboost_input_handler = {
 	.id_table       = cpuboost_ids,
 };
 
+struct kobject *cpu_boost_kobj;
 static int cpu_boost_init(void)
 {
-	int cpu, ret, i;
+	int cpu, ret;
 	struct cpu_sync *s;
-	// alex.naidis@paranoidandroid.co Rework scheduling setup - start
-	struct sched_param param = { .sched_priority = 2 };
-	cpumask_t sys_bg_mask;
 
-	/* Hardcode the cpumask to bind the kthread to it */
-	for (i = 0; i <= 2; i++) {
-		cpumask_set_cpu(i, &sys_bg_mask);
-	}
-
-	kthread_init_worker(&cpu_boost_worker);
-	cpu_boost_worker_thread = kthread_create(kthread_worker_fn,
-		&cpu_boost_worker, "cpu_boost_worker_thread");
-	if (IS_ERR(cpu_boost_worker_thread)) {
-		pr_err("cpu-boost: Failed to init kworker!\n");
+	cpu_boost_wq = alloc_workqueue("cpuboost_wq", WQ_HIGHPRI, 0);
+	if (!cpu_boost_wq)
 		return -EFAULT;
-	}
 
-	ret = sched_setscheduler(cpu_boost_worker_thread, SCHED_FIFO, &param);
-	if (ret)
-		pr_err("cpu-boost: Failed to set SCHED_FIFO!\n");
-
-	/* Now bind it to the cpumask */
-	kthread_bind_mask(cpu_boost_worker_thread, &sys_bg_mask);
-
-	/* Wake it up! */
-	wake_up_process(cpu_boost_worker_thread);
-
-	kthread_init_work(&input_boost_work, do_input_boost);
-	// alex.naidis@paranoidandroid.co Rework scheduling setup - end
+	INIT_WORK(&input_boost_work, do_input_boost);
 	INIT_DELAYED_WORK(&input_boost_rem, do_input_boost_rem);
 
 	for_each_possible_cpu(cpu) {
@@ -362,6 +345,24 @@ static int cpu_boost_init(void)
 		s->cpu = cpu;
 	}
 	cpufreq_register_notifier(&boost_adjust_nb, CPUFREQ_POLICY_NOTIFIER);
+
+	cpu_boost_kobj = kobject_create_and_add("cpu_boost",
+						&cpu_subsys.dev_root->kobj);
+	if (!cpu_boost_kobj)
+		pr_err("Failed to initialize sysfs node for cpu_boost.\n");
+
+	ret = sysfs_create_file(cpu_boost_kobj, &input_boost_ms_attr.attr);
+	if (ret)
+		pr_err("Failed to create input_boost_ms node: %d\n", ret);
+
+	ret = sysfs_create_file(cpu_boost_kobj, &input_boost_freq_attr.attr);
+	if (ret)
+		pr_err("Failed to create input_boost_freq node: %d\n", ret);
+
+	ret = sysfs_create_file(cpu_boost_kobj,
+				&sched_boost_on_input_attr.attr);
+	if (ret)
+		pr_err("Failed to create sched_boost_on_input node: %d\n", ret);
 
 	ret = input_register_handler(&cpuboost_input_handler);
 	return 0;

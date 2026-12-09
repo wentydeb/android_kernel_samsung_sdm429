@@ -1,4 +1,6 @@
-/*
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2021, The Linux Foundation. All rights reserved.
+ *
  * CAN bus driver for Microchip 25XXFD CAN Controller with SPI Interface
  *
  * Copyright 2017 Martin Sperl <kernel@xxxxxxxxxxxxxxxx>
@@ -995,25 +997,10 @@ struct mcp25xxfd_priv {
 
 /* module parameters */
 bool use_bulk_release_fifos;
-module_param(use_bulk_release_fifos, bool, 0664);
-MODULE_PARM_DESC(use_bulk_release_fifos,
-		 "Use code that favours longer spi transfers over multiple transfers");
 bool use_complete_fdfifo_read;
-module_param(use_complete_fdfifo_read, bool, 0664);
-MODULE_PARM_DESC(use_complete_fdfifo_read,
-		 "Use code that favours longer spi transfers over multiple transfers for fd can");
 unsigned int tx_fifos;
-module_param(tx_fifos, uint, 0664);
-MODULE_PARM_DESC(tx_fifos,
-		 "Number of tx-fifos to configure\n");
 unsigned int bw_sharing_log2bits;
-module_param(bw_sharing_log2bits, uint, 0664);
-MODULE_PARM_DESC(bw_sharing_log2bits,
-		 "Delay between 2 transmissions in number of arbitration bit times\n");
 bool three_shot;
-module_param(three_shot, bool, 0664);
-MODULE_PARM_DESC(three_shot,
-		 "Use 3 shots when one-shot is requested");
 
 /* spi sync helper */
 
@@ -1456,11 +1443,8 @@ static int mcp25xxfd_start_clock(struct spi_device *spi, int requestor_mask)
 	 * is what it is supposed to be
 	 */
 	ret = mcp25xxfd_hw_check_clock(spi);
-	if (ret) {
-		dev_err(&spi->dev,
-			"Controller clock register in unexpected state");
+	if (ret)
 		goto out;
-	}
 
 	/* and we start the clock */
 	if (!IS_ERR(priv->clk))
@@ -1993,6 +1977,9 @@ static int mcp25xxfd_can_transform_rx_fd(struct spi_device *spi,
 	frame->flags |= (flags & CAN_OBJ_FLAGS_ESI) ? CANFD_ESI : 0;
 
 	dlc = (flags & CAN_OBJ_FLAGS_DLC_MASK) >> CAN_OBJ_FLAGS_DLC_SHIFT;
+	if (dlc > 15)
+		dlc = 15;
+
 	frame->len = can_dlc2len(dlc);
 
 	memcpy(frame->data, rx->data, frame->len);
@@ -2032,6 +2019,9 @@ static int mcp25xxfd_can_transform_rx_normal(struct spi_device *spi,
 	mcp25xxfd_mcpid_to_canid(rx->header.id, flags, &frame->can_id);
 
 	dlc = (flags & CAN_OBJ_FLAGS_DLC_MASK) >> CAN_OBJ_FLAGS_DLC_SHIFT;
+	if (dlc > 15)
+		dlc = 15;
+
 	frame->can_dlc = dlc;
 
 	len = can_dlc2len(frame->can_dlc);
@@ -2188,6 +2178,9 @@ static int mcp25xxfd_process_queued_tef(struct spi_device *spi,
 		>> CAN_OBJ_FLAGS_DLC_SHIFT;
 	int fifo = (tef->header.flags & CAN_OBJ_FLAGS_SEQ_MASK) >>
 		CAN_OBJ_FLAGS_SEQ_SHIFT;
+
+	if (dlc > 15)
+		dlc = 15;
 
 	/* update counters */
 	priv->net->stats.tx_packets++;
@@ -3952,6 +3945,7 @@ static const struct spi_device_id mcp25xxfd_id_table[] = {
 };
 MODULE_DEVICE_TABLE(spi, mcp25xxfd_id_table);
 
+#if defined(CONFIG_DEBUG_FS)
 static int mcp25xxfd_dump_regs(struct seq_file *file, void *offset)
 {
 	struct spi_device *spi = file->private;
@@ -3991,7 +3985,6 @@ static int mcp25xxfd_dump_regs(struct seq_file *file, void *offset)
 	return 0;
 }
 
-#if defined(CONFIG_DEBUG_FS)
 static void mcp25xxfd_debugfs_add(struct mcp25xxfd_priv *priv)
 {
 	struct dentry *root, *fifousage, *fifoaddr, *rx, *tx, *status,
@@ -4155,7 +4148,6 @@ static void mcp25xxfd_debugfs_remove(struct mcp25xxfd_priv *priv)
 #else
 static void mcp25xxfd_debugfs_add(struct mcp25xxfd_priv *priv)
 {
-	return 0;
 }
 
 static void mcp25xxfd_debugfs_remove(struct mcp25xxfd_priv *priv)
@@ -4433,9 +4425,16 @@ static int mcp25xxfd_can_remove(struct spi_device *spi)
 
 static int __maybe_unused mcp25xxfd_can_suspend(struct device *dev)
 {
-	struct spi_device *spi = to_spi_device(dev);
-	struct mcp25xxfd_priv *priv = spi_get_drvdata(spi);
-	struct net_device *net = priv->net;
+	struct spi_device *spi = NULL;
+	struct mcp25xxfd_priv *priv = NULL;
+	struct net_device *net = NULL;
+
+	spi = to_spi_device(dev);
+	if (!spi)
+		return -EINVAL;
+
+	priv = spi_get_drvdata(spi);
+	net = priv->net;
 
 	priv->force_quit = 1;
 	disable_irq(spi->irq);
@@ -4460,8 +4459,14 @@ static int __maybe_unused mcp25xxfd_can_suspend(struct device *dev)
 
 static int __maybe_unused mcp25xxfd_can_resume(struct device *dev)
 {
-	struct spi_device *spi = to_spi_device(dev);
-	struct mcp25xxfd_priv *priv = spi_get_drvdata(spi);
+	struct spi_device *spi = NULL;
+	struct mcp25xxfd_priv *priv = NULL;
+
+	spi = to_spi_device(dev);
+	if (!spi)
+		return -EINVAL;
+
+	priv = spi_get_drvdata(spi);
 
 	if (priv->after_suspend & AFTER_SUSPEND_POWER)
 		mcp25xxfd_power_enable(priv->power, 1);

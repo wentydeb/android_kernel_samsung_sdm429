@@ -1,13 +1,6 @@
-/* Copyright (c) 2013-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2021, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/kernel.h>
@@ -63,6 +56,7 @@ do {									\
 #define ITTRIGOUTACK		(0xEF0)
 #define ITCHIN			(0xEF4)
 #define ITTRIGIN		(0xEF8)
+#define DEVID			(0xFC8)
 
 #define CTI_MAX_TRIGGERS	(32)
 #define CTI_MAX_CHANNELS	(4)
@@ -166,19 +160,14 @@ void coresight_cti_ctx_save(void)
 out:
 		spin_lock_irqsave(&drvdata->spinlock, flag);
 		drvdata->l2_off = true;
-		if (drvdata->refcnt) {
-			drvdata->state->cticontrol =
-					cti_readl(drvdata, CTICONTROL);
-			drvdata->state->ctiappset =
-					cti_readl(drvdata, CTIAPPSET);
-			drvdata->state->ctigate =
-					cti_readl(drvdata, CTIGATE);
-			for (trig = 0; trig < CTI_MAX_TRIGGERS; trig++) {
-				drvdata->state->ctiinen[trig] =
-					cti_readl(drvdata, CTIINEN(trig));
-				drvdata->state->ctiouten[trig] =
-					cti_readl(drvdata, CTIOUTEN(trig));
-			}
+		drvdata->state->cticontrol = cti_readl(drvdata, CTICONTROL);
+		drvdata->state->ctiappset = cti_readl(drvdata, CTIAPPSET);
+		drvdata->state->ctigate = cti_readl(drvdata, CTIGATE);
+		for (trig = 0; trig < CTI_MAX_TRIGGERS; trig++) {
+			drvdata->state->ctiinen[trig] =
+				cti_readl(drvdata, CTIINEN(trig));
+			drvdata->state->ctiouten[trig] =
+				cti_readl(drvdata, CTIOUTEN(trig));
 		}
 		spin_unlock_irqrestore(&drvdata->spinlock, flag);
 	}
@@ -214,22 +203,17 @@ void coresight_cti_ctx_restore(void)
 		continue;
 out:
 		spin_lock_irqsave(&drvdata->spinlock, flag);
-		if (drvdata->refcnt) {
-			CTI_UNLOCK(drvdata);
-			cti_writel(drvdata, drvdata->state->ctiappset,
-				CTIAPPSET);
-			cti_writel(drvdata, drvdata->state->ctigate,
-				CTIGATE);
-			for (trig = 0; trig < CTI_MAX_TRIGGERS; trig++) {
-				cti_writel(drvdata,
-				drvdata->state->ctiinen[trig], CTIINEN(trig));
-				cti_writel(drvdata,
-				drvdata->state->ctiouten[trig], CTIOUTEN(trig));
-			}
-			cti_writel(drvdata, drvdata->state->cticontrol,
-				CTICONTROL);
-			CTI_LOCK(drvdata);
+		CTI_UNLOCK(drvdata);
+		cti_writel(drvdata, drvdata->state->ctiappset, CTIAPPSET);
+		cti_writel(drvdata, drvdata->state->ctigate, CTIGATE);
+		for (trig = 0; trig < CTI_MAX_TRIGGERS; trig++) {
+			cti_writel(drvdata, drvdata->state->ctiinen[trig],
+				   CTIINEN(trig));
+			cti_writel(drvdata, drvdata->state->ctiouten[trig],
+				   CTIOUTEN(trig));
 		}
+		cti_writel(drvdata, drvdata->state->cticontrol, CTICONTROL);
+		CTI_LOCK(drvdata);
 		drvdata->l2_off = false;
 		spin_unlock_irqrestore(&drvdata->spinlock, flag);
 	}
@@ -390,24 +374,29 @@ int coresight_cti_map_trigin(struct coresight_cti *cti, int trig, int ch)
 	 */
 	if (drvdata->refcnt == 0) {
 		ret = pm_runtime_get_sync(drvdata->dev);
-		if (ret < 0) {
-			pm_runtime_put(drvdata->dev);
+		if (ret < 0)
 			goto err1;
-		}
+		ret = coresight_enable_reg_clk(drvdata->csdev);
+		if (ret)
+			goto err2;
 	}
 
 	spin_lock_irqsave(&drvdata->spinlock, flag);
 	ret = cti_cpu_verify_access(drvdata);
 	if (ret)
-		goto err2;
+		goto err3;
 
 	__cti_map_trigin(drvdata, trig, ch);
 	spin_unlock_irqrestore(&drvdata->spinlock, flag);
 
 	mutex_unlock(&drvdata->mutex);
 	return 0;
-err2:
+err3:
 	spin_unlock_irqrestore(&drvdata->spinlock, flag);
+
+	if (drvdata->refcnt == 0)
+		coresight_disable_reg_clk(drvdata->csdev);
+err2:
 	/*
 	 * We come here before refcnt is potentially modified in
 	 * __cti_map_trigin so it is safe to check it against 0 without
@@ -476,24 +465,29 @@ int coresight_cti_map_trigout(struct coresight_cti *cti, int trig, int ch)
 	 */
 	if (drvdata->refcnt == 0) {
 		ret = pm_runtime_get_sync(drvdata->dev);
-		if (ret < 0) {
-			pm_runtime_put(drvdata->dev);
+		if (ret < 0)
 			goto err1;
-		}
+		ret = coresight_enable_reg_clk(drvdata->csdev);
+		if (ret)
+			goto err2;
 	}
 
 	spin_lock_irqsave(&drvdata->spinlock, flag);
 	ret = cti_cpu_verify_access(drvdata);
 	if (ret)
-		goto err2;
+		goto err3;
 
 	__cti_map_trigout(drvdata, trig, ch);
 	spin_unlock_irqrestore(&drvdata->spinlock, flag);
 
 	mutex_unlock(&drvdata->mutex);
 	return 0;
-err2:
+err3:
 	spin_unlock_irqrestore(&drvdata->spinlock, flag);
+
+	if (drvdata->refcnt == 0)
+		coresight_disable_reg_clk(drvdata->csdev);
+err2:
 	/*
 	 * We come here before refcnt is potentially incremented in
 	 * __cti_map_trigout so it is safe to check it against 0.
@@ -576,8 +570,10 @@ void coresight_cti_unmap_trigin(struct coresight_cti *cti, int trig, int ch)
 	 * refcnt can be used here since in all cases its value is modified only
 	 * within the mutex lock region in addition to within the spinlock.
 	 */
-	if (drvdata->refcnt == 0)
+	if (drvdata->refcnt == 0) {
 		pm_runtime_put(drvdata->dev);
+		coresight_disable_reg_clk(drvdata->csdev);
+	}
 
 	if (drvdata->gpio_trigin->trig == trig)
 		cti_trigin_gpio_disable(drvdata);
@@ -645,8 +641,10 @@ void coresight_cti_unmap_trigout(struct coresight_cti *cti, int trig, int ch)
 	 * refcnt can be used here since in all cases its value is modified only
 	 * within the mutex lock region in addition to within the spinlock.
 	 */
-	if (drvdata->refcnt == 0)
+	if (drvdata->refcnt == 0) {
 		pm_runtime_put(drvdata->dev);
+		coresight_disable_reg_clk(drvdata->csdev);
+	}
 
 	if (drvdata->gpio_trigout->trig == trig)
 		cti_trigout_gpio_disable(drvdata);
@@ -708,8 +706,10 @@ void coresight_cti_reset(struct coresight_cti *cti)
 			cti_trigout_gpio_disable(drvdata);
 	}
 
-	if (refcnt)
+	if (refcnt) {
 		pm_runtime_put(drvdata->dev);
+		coresight_disable_reg_clk(drvdata->csdev);
+	}
 	mutex_unlock(&drvdata->mutex);
 	return;
 err:
@@ -974,7 +974,7 @@ void coresight_cti_put(struct coresight_cti *cti)
 }
 EXPORT_SYMBOL(coresight_cti_put);
 
-static ssize_t cti_show_trigin(struct device *dev,
+static ssize_t show_trigin_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
 	struct cti_drvdata *drvdata = dev_get_drvdata(dev->parent);
@@ -1019,9 +1019,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return size;
 }
-static DEVICE_ATTR(show_trigin, 0444, cti_show_trigin, NULL);
+static DEVICE_ATTR_RO(show_trigin);
 
-static ssize_t cti_show_trigout(struct device *dev,
+static ssize_t show_trigout_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
 	struct cti_drvdata *drvdata = dev_get_drvdata(dev->parent);
@@ -1066,9 +1066,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return size;
 }
-static DEVICE_ATTR(show_trigout, 0444, cti_show_trigout, NULL);
+static DEVICE_ATTR_RO(show_trigout);
 
-static ssize_t cti_store_map_trigin(struct device *dev,
+static ssize_t map_trigin_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t size)
 {
@@ -1085,9 +1085,9 @@ static ssize_t cti_store_map_trigin(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(map_trigin, 0200, NULL, cti_store_map_trigin);
+static DEVICE_ATTR_WO(map_trigin);
 
-static ssize_t cti_store_map_trigout(struct device *dev,
+static ssize_t map_trigout_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t size)
 {
@@ -1104,9 +1104,9 @@ static ssize_t cti_store_map_trigout(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(map_trigout, 0200, NULL, cti_store_map_trigout);
+static DEVICE_ATTR_WO(map_trigout);
 
-static ssize_t cti_store_unmap_trigin(struct device *dev,
+static ssize_t unmap_trigin_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t size)
 {
@@ -1120,9 +1120,9 @@ static ssize_t cti_store_unmap_trigin(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(unmap_trigin, 0200, NULL, cti_store_unmap_trigin);
+static DEVICE_ATTR_WO(unmap_trigin);
 
-static ssize_t cti_store_unmap_trigout(struct device *dev,
+static ssize_t unmap_trigout_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t size)
 {
@@ -1136,9 +1136,9 @@ static ssize_t cti_store_unmap_trigout(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(unmap_trigout, 0200, NULL, cti_store_unmap_trigout);
+static DEVICE_ATTR_WO(unmap_trigout);
 
-static ssize_t cti_store_reset(struct device *dev,
+static ssize_t reset_store(struct device *dev,
 			       struct device_attribute *attr,
 			       const char *buf, size_t size)
 {
@@ -1154,9 +1154,9 @@ static ssize_t cti_store_reset(struct device *dev,
 	coresight_cti_reset(&drvdata->cti);
 	return size;
 }
-static DEVICE_ATTR(reset, 0200, NULL, cti_store_reset);
+static DEVICE_ATTR_WO(reset);
 
-static ssize_t cti_show_trig(struct device *dev, struct device_attribute *attr,
+static ssize_t show_trig_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
 	struct cti_drvdata *drvdata = dev_get_drvdata(dev->parent);
@@ -1199,9 +1199,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return size;
 }
-static DEVICE_ATTR(show_trig, 0444, cti_show_trig, NULL);
+static DEVICE_ATTR_RO(show_trig);
 
-static ssize_t cti_store_set_trig(struct device *dev,
+static ssize_t set_trig_store(struct device *dev,
 				  struct device_attribute *attr,
 				  const char *buf, size_t size)
 {
@@ -1218,9 +1218,9 @@ static ssize_t cti_store_set_trig(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(set_trig, 0200, NULL, cti_store_set_trig);
+static DEVICE_ATTR_WO(set_trig);
 
-static ssize_t cti_store_clear_trig(struct device *dev,
+static ssize_t clear_trig_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t size)
 {
@@ -1234,9 +1234,9 @@ static ssize_t cti_store_clear_trig(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(clear_trig, 0200, NULL, cti_store_clear_trig);
+static DEVICE_ATTR_WO(clear_trig);
 
-static ssize_t cti_store_pulse_trig(struct device *dev,
+static ssize_t pulse_trig_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t size)
 {
@@ -1253,9 +1253,9 @@ static ssize_t cti_store_pulse_trig(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(pulse_trig, 0200, NULL, cti_store_pulse_trig);
+static DEVICE_ATTR_WO(pulse_trig);
 
-static ssize_t cti_store_ack_trig(struct device *dev,
+static ssize_t ack_trig_store(struct device *dev,
 				  struct device_attribute *attr,
 				  const char *buf, size_t size)
 {
@@ -1272,9 +1272,9 @@ static ssize_t cti_store_ack_trig(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(ack_trig, 0200, NULL, cti_store_ack_trig);
+static DEVICE_ATTR_WO(ack_trig);
 
-static ssize_t cti_show_gate(struct device *dev, struct device_attribute *attr,
+static ssize_t show_gate_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
 	struct cti_drvdata *drvdata = dev_get_drvdata(dev->parent);
@@ -1317,9 +1317,9 @@ err:
 	mutex_unlock(&drvdata->mutex);
 	return size;
 }
-static DEVICE_ATTR(show_gate, 0444, cti_show_gate, NULL);
+static DEVICE_ATTR_RO(show_gate);
 
-static ssize_t cti_store_enable_gate(struct device *dev,
+static ssize_t enable_gate_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t size)
 {
@@ -1336,9 +1336,9 @@ static ssize_t cti_store_enable_gate(struct device *dev,
 		return ret;
 	return size;
 }
-static DEVICE_ATTR(enable_gate, 0200, NULL, cti_store_enable_gate);
+static DEVICE_ATTR_WO(enable_gate);
 
-static ssize_t cti_store_disable_gate(struct device *dev,
+static ssize_t disable_gate_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t size)
 {
@@ -1352,7 +1352,29 @@ static ssize_t cti_store_disable_gate(struct device *dev,
 
 	return size;
 }
-static DEVICE_ATTR(disable_gate, 0200, NULL, cti_store_disable_gate);
+static DEVICE_ATTR_WO(disable_gate);
+
+static ssize_t show_info_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct cti_drvdata *drvdata = dev_get_drvdata(dev->parent);
+	ssize_t size = 0;
+	unsigned int ctidevid, trig_num_max, ch_num_max;
+
+	pm_runtime_get_sync(drvdata->dev);
+
+	ctidevid = cti_readl(drvdata, DEVID);
+	trig_num_max = (ctidevid & GENMASK(15, 8)) >> 8;
+	ch_num_max = (ctidevid & GENMASK(21, 16)) >> 16;
+
+	pm_runtime_put(drvdata->dev);
+
+	size = scnprintf(&buf[size], PAGE_SIZE, "%d %d\n",
+			trig_num_max, ch_num_max);
+
+	return size;
+}
+static DEVICE_ATTR_RO(show_info);
 
 static struct attribute *cti_attrs[] = {
 	&dev_attr_show_trigin.attr,
@@ -1370,6 +1392,7 @@ static struct attribute *cti_attrs[] = {
 	&dev_attr_show_gate.attr,
 	&dev_attr_enable_gate.attr,
 	&dev_attr_disable_gate.attr,
+	&dev_attr_show_info.attr,
 	NULL,
 };
 
@@ -1406,10 +1429,69 @@ static struct notifier_block cti_cpu_pm_notifier = {
 	.notifier_call = cti_cpu_pm_callback,
 };
 
-static int cti_probe(struct amba_device *adev, const struct amba_id *id)
+static int cti_parse_gpio(struct cti_drvdata *drvdata, struct amba_device *adev)
 {
 	int ret;
 	int trig;
+
+	drvdata->gpio_trigin = devm_kzalloc(&adev->dev,
+			sizeof(struct cti_pctrl), GFP_KERNEL);
+	if (!drvdata->gpio_trigin)
+		return -ENOMEM;
+
+	drvdata->gpio_trigin->trig = -1;
+	ret = of_property_read_u32(adev->dev.of_node,
+			"qcom,cti-gpio-trigin", &trig);
+	if (!ret)
+		drvdata->gpio_trigin->trig = trig;
+	else if (ret != -EINVAL)
+		return ret;
+
+	drvdata->gpio_trigout = devm_kzalloc(&adev->dev,
+			sizeof(struct cti_pctrl), GFP_KERNEL);
+	if (!drvdata->gpio_trigout)
+		return -ENOMEM;
+
+	drvdata->gpio_trigout->trig = -1;
+	ret = of_property_read_u32(adev->dev.of_node,
+			"qcom,cti-gpio-trigout", &trig);
+	if (!ret)
+		drvdata->gpio_trigout->trig = trig;
+	else if (ret != -EINVAL)
+		return ret;
+
+	return 0;
+}
+
+static int cti_init_save(struct cti_drvdata *drvdata,
+		struct amba_device *adev, bool cti_save_disable)
+{
+	int ret;
+
+	if (!cti_save_disable)
+		drvdata->cti_save = of_property_read_bool(adev->dev.of_node,
+							"qcom,cti-save");
+	if (drvdata->cti_save) {
+		drvdata->state = devm_kzalloc(&adev->dev,
+					sizeof(struct cti_state), GFP_KERNEL);
+		if (!drvdata->state)
+			return -ENOMEM;
+
+		drvdata->cti_hwclk = of_property_read_bool(adev->dev.of_node,
+							"qcom,cti-hwclk");
+	}
+	if (drvdata->cti_save && !drvdata->cti_hwclk) {
+		ret = pm_runtime_get_sync(drvdata->dev);
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int cti_probe(struct amba_device *adev, const struct amba_id *id)
+{
+	int ret;
 	struct device *dev = &adev->dev;
 	struct coresight_platform_data *pdata;
 	struct cti_drvdata *drvdata;
@@ -1436,54 +1518,23 @@ static int cti_probe(struct amba_device *adev, const struct amba_id *id)
 
 	mutex_init(&drvdata->mutex);
 
-	drvdata->gpio_trigin = devm_kzalloc(dev, sizeof(struct cti_pctrl),
-					    GFP_KERNEL);
-	if (!drvdata->gpio_trigin)
-		return -ENOMEM;
-
-	drvdata->gpio_trigin->trig = -1;
-	ret = of_property_read_u32(adev->dev.of_node,
-				   "qcom,cti-gpio-trigin", &trig);
-	if (!ret)
-		drvdata->gpio_trigin->trig = trig;
-	else if (ret != -EINVAL)
-		return ret;
-
-	drvdata->gpio_trigout = devm_kzalloc(dev, sizeof(struct cti_pctrl),
-					     GFP_KERNEL);
-	if (!drvdata->gpio_trigout)
-		return -ENOMEM;
-
-	drvdata->gpio_trigout->trig = -1;
-	ret = of_property_read_u32(adev->dev.of_node,
-				   "qcom,cti-gpio-trigout", &trig);
-	if (!ret)
-		drvdata->gpio_trigout->trig = trig;
-	else if (ret != -EINVAL)
+	ret = cti_parse_gpio(drvdata, adev);
+	if (ret)
 		return ret;
 
 	drvdata->cpu = -1;
 	cpu_node = of_parse_phandle(adev->dev.of_node, "cpu", 0);
 	if (cpu_node) {
-		drvdata->cpu = pdata ? pdata->cpu : -1;
-		if (drvdata->cpu == -1) {
+		drvdata->cpu = pdata ? pdata->cpu : -ENODEV;
+		if (drvdata->cpu == -ENODEV) {
 			dev_err(drvdata->dev, "CTI cpu node invalid\n");
 			return -EINVAL;
 		}
 	}
 
-	if (!cti_save_disable)
-		drvdata->cti_save = of_property_read_bool(adev->dev.of_node,
-							  "qcom,cti-save");
-	if (drvdata->cti_save) {
-		drvdata->state = devm_kzalloc(dev, sizeof(struct cti_state),
-					      GFP_KERNEL);
-		if (!drvdata->state)
-			return -ENOMEM;
-
-		drvdata->cti_hwclk = of_property_read_bool(adev->dev.of_node,
-							   "qcom,cti-hwclk");
-	}
+	ret = cti_init_save(drvdata, adev, cti_save_disable);
+	if (ret)
+		return ret;
 
 	mutex_lock(&cti_lock);
 	drvdata->cti.name = ((struct coresight_platform_data *)

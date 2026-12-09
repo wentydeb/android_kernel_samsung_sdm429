@@ -1,17 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2016-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Copyright (c) 2017, 2019, The Linux Foundation. All rights reserved.
  */
-
-#define pr_fmt(fmt) "clk: %s: " fmt, __func__
 
 #include <linux/clk.h>
 
@@ -135,6 +125,16 @@ static unsigned long voter_clk_recalc_rate(struct clk_hw *hw,
 
 	return v->rate;
 }
+
+int voter_clk_handoff(struct clk_hw *hw)
+{
+	struct clk_voter *v = to_clk_voter(hw);
+
+	v->enabled = true;
+
+	return 0;
+}
+EXPORT_SYMBOL(voter_clk_handoff);
 
 const struct clk_ops clk_ops_voter = {
 	.prepare = voter_clk_prepare,

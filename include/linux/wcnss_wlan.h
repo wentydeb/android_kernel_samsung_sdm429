@@ -1,20 +1,12 @@
-/* Copyright (c) 2011-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2011-2021, The Linux Foundation. All rights reserved.
  */
-
 #ifndef _WCNSS_WLAN_H_
 #define _WCNSS_WLAN_H_
 
 #include <linux/device.h>
+#include <linux/rpmsg.h>
 #include <linux/sched.h>
 
 #define IRIS_REGULATORS		4
@@ -43,9 +35,17 @@ struct wcnss_wlan_config {
 	int	is_pronto_v3;
 	void __iomem	*msm_wcnss_base;
 	unsigned int iris_id;
-	int	vbatt;
+	u32 vbatt;
 	struct vregs_level pronto_vlevel[PRONTO_REGULATORS];
 	struct vregs_level iris_vlevel[IRIS_REGULATORS];
+};
+
+struct bt_profile_state {
+	bool bt_enabled;
+	bool bt_ble;
+	bool bt_adv;
+	bool bt_a2dp;
+	bool bt_sco;
 };
 
 enum {
@@ -99,11 +99,26 @@ enum wcnss_log_type {
 #define PRONTO_PMU_OFFSET       0x1004
 #define WCNSS_PMU_CFG_GC_BUS_MUX_SEL_TOP   BIT(5)
 
+enum wcnss_driver_state {
+	WCNSS_SMD_OPEN,
+	WCNSS_SMD_CLOSE,
+};
+
+struct wcnss_driver_ops {
+	char *name;
+	void *priv_data;
+	int (*driver_state)(void *priv, enum wcnss_driver_state state);
+	int (*bt_profile_state)(void *priv, struct bt_profile_state *state);
+};
+
 struct device *wcnss_wlan_get_device(void);
 void wcnss_get_monotonic_boottime(struct timespec *ts);
 struct resource *wcnss_wlan_get_memory_map(struct device *dev);
 int wcnss_wlan_get_dxe_tx_irq(struct device *dev);
 int wcnss_wlan_get_dxe_rx_irq(struct device *dev);
+int wcnss_register_driver(struct wcnss_driver_ops *ops, void *priv);
+int wcnss_unregister_driver(struct wcnss_driver_ops *ops);
+void wcnss_update_bt_profile(void);
 void wcnss_wlan_register_pm_ops(struct device *dev,
 				const struct dev_pm_ops *pm_ops);
 void wcnss_wlan_unregister_pm_ops(struct device *dev,
@@ -166,6 +181,12 @@ int wcnss_set_wlan_unsafe_channel(
 int wcnss_get_wlan_unsafe_channel(
 				u16 *unsafe_ch_list, u16 buffer_size,
 				u16 *ch_count);
+struct rpmsg_endpoint *wcnss_open_channel(const char *name,
+					  rpmsg_rx_cb_t cb, void *priv);
+void wcnss_close_channel(struct rpmsg_endpoint *channel);
+int wcnss_smd_tx(struct rpmsg_endpoint *channel, void *data, int len);
+int wcnss_get_nv_name(char *nv_name);
+int wcnss_is_sw_pta_enabled(void);
 #define wcnss_wlan_get_drvdata(dev) dev_get_drvdata(dev)
 #define wcnss_wlan_set_drvdata(dev, data) dev_set_drvdata((dev), (data))
 /* WLAN driver uses these names */

@@ -1,21 +1,15 @@
-/* Copyright (c) 2013-2015, 2018-2020, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2015, 2018-2021, The Linux Foundation. All rights reserved.
  */
+
 #define pr_fmt(fmt) "SMB:%s: " fmt, __func__
 
 #include <linux/i2c.h>
 #include <linux/debugfs.h>
 #include <linux/gpio.h>
 #include <linux/errno.h>
-#include <linux/extcon.h>
+#include <linux/extcon-provider.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
@@ -25,6 +19,8 @@
 #include <linux/regulator/driver.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/machine.h>
+#include <linux/iio/iio.h>
+#include <linux/iio/consumer.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/bitops.h>
@@ -320,7 +316,7 @@ enum wakeup_src {
 #define WAKEUP_SRC_MASK (~(~0 << WAKEUP_SRC_MAX))
 
 struct smb1360_wakeup_source {
-	struct wakeup_source source;
+	struct wakeup_source *source;
 	unsigned long enabled_bitmap;
 	spinlock_t ws_lock;
 };
@@ -442,7 +438,7 @@ struct smb1360_chip {
 	enum power_supply_type		usb_supply_type;
 	struct dentry			*debug_root;
 
-	struct qpnp_vadc_chip		*vadc_dev;
+	struct iio_channel		*lr_mux2_batt_id;
 	struct power_supply		*parallel_psy;
 	struct power_supply_desc	parallel_psy_d;
 	struct power_supply		*usb_psy;
@@ -495,9 +491,9 @@ static void smb1360_stay_awake(struct smb1360_wakeup_source *source,
 	spin_lock_irqsave(&source->ws_lock, flags);
 
 	if (!__test_and_set_bit(wk_src, &source->enabled_bitmap)) {
-		__pm_stay_awake(&source->source);
+		__pm_stay_awake(source->source);
 		pr_debug("enabled source %s, wakeup_src %d\n",
-			source->source.name, wk_src);
+			source->source->name, wk_src);
 	}
 	spin_unlock_irqrestore(&source->ws_lock, flags);
 }
@@ -510,19 +506,19 @@ static void smb1360_relax(struct smb1360_wakeup_source *source,
 	spin_lock_irqsave(&source->ws_lock, flags);
 	if (__test_and_clear_bit(wk_src, &source->enabled_bitmap) &&
 		!(source->enabled_bitmap & WAKEUP_SRC_MASK)) {
-		__pm_relax(&source->source);
-		pr_debug("disabled source %s\n", source->source.name);
+		__pm_relax(source->source);
+		pr_debug("disabled source %s\n", source->source->name);
 	}
 	spin_unlock_irqrestore(&source->ws_lock, flags);
 
 	pr_debug("relax source %s, wakeup_src %d\n",
-		source->source.name, wk_src);
+		source->source->name, wk_src);
 }
 
 static void smb1360_wakeup_src_init(struct smb1360_chip *chip)
 {
 	spin_lock_init(&chip->smb1360_ws.ws_lock);
-	wakeup_source_init(&chip->smb1360_ws.source, "smb1360");
+	chip->smb1360_ws.source = wakeup_source_register(NULL, "smb1360");
 }
 
 static int is_between(int value, int left, int right)
@@ -1029,7 +1025,8 @@ static int read_revision(struct smb1360_chip *chip, u8 *revision)
 	*revision = 0;
 	rc = smb1360_read(chip, REVISION_CTRL_REG, revision);
 	if (rc)
-		dev_err(chip->dev, "Couldn't read REVISION_CTRL_REG rc=%d", rc);
+		dev_err(chip->dev, "Couldn't read REVISION_CTRL_REG rc=%d\n",
+					 rc);
 
 	*revision &= DEVICE_REV_MASK;
 
@@ -1472,7 +1469,7 @@ static int smb1360_parallel_charger_enable(struct smb1360_chip *chip,
 	pr_debug("reason=0x%x requested=%s disabled_status=0x%x\n",
 			reason, enable ? "enable" : "disable", disabled);
 
-	if (enable == true)
+	if (enable)
 		disabled &= ~reason;
 	else
 		disabled |= reason;
@@ -1750,7 +1747,7 @@ static int smb1360_set_otp_hard_jeita_threshold(struct smb1360_chip *chip,
 {
 	int rc = 0, i;
 	u8 reg[4] = { 0 };
-	u8 otp_reg = 0;
+	int otp_reg = 0;
 	int temp_code;
 
 	if (cold_threshold > chip->cool_bat_decidegc ||
@@ -2355,14 +2352,14 @@ static int usbin_uv_handler(struct smb1360_chip *chip, u8 rt_stat)
 	if (chip->usb_present && !usb_present) {
 		/* USB removed */
 		chip->usb_present = usb_present;
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, false);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, false);
 		chip->usb_supply_type = POWER_SUPPLY_TYPE_UNKNOWN;
 	}
 
 	if (!chip->usb_present && usb_present) {
 		/* USB inserted */
 		chip->usb_present = usb_present;
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, true);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, true);
 	}
 	power_supply_changed(chip->usb_psy);
 
@@ -2471,7 +2468,7 @@ static int smb1360_adjust_current_gain(struct smb1360_chip *chip,
 	int64_t current_gain, new_current_gain;
 	u16 reg_value1 = 0, reg_value2 = 0;
 	u8 reg[4] = {0x1D, 0x00, 0x1E, 0x00};
-	u8 otp_reg = 0;
+	int otp_reg = 0;
 
 	if (!chip->current_gain_otp_reg) {
 		otp_reg = smb1360_alloc_otp_backup_register(chip,
@@ -2982,7 +2979,7 @@ static int set_reg(void *data, u64 val)
 	}
 	return 0;
 }
-DEFINE_SIMPLE_ATTRIBUTE(poke_poke_debug_ops, get_reg, set_reg, "0x%02llx\n");
+DEFINE_DEBUGFS_ATTRIBUTE(poke_poke_debug_ops, get_reg, set_reg, "0x%02llx\n");
 
 static int fg_get_reg(void *data, u64 *val)
 {
@@ -3029,7 +3026,7 @@ static int fg_set_reg(void *data, u64 val)
 	}
 	return 0;
 }
-DEFINE_SIMPLE_ATTRIBUTE(fg_poke_poke_debug_ops, fg_get_reg,
+DEFINE_DEBUGFS_ATTRIBUTE(fg_poke_poke_debug_ops, fg_get_reg,
 				fg_set_reg, "0x%02llx\n");
 
 #define LAST_CNFG_REG	0x17
@@ -3190,7 +3187,7 @@ struct fg_regs {
 	int index;
 	int length;
 	char *param_name;
-	int (*calc_func)(u8 *);
+	int (*calc_func)(u8 *index);
 };
 
 static struct fg_regs fg_scratch_pad[] = {
@@ -3647,10 +3644,10 @@ static int determine_initial_status(struct smb1360_chip *chip)
 	chip->usb_present = (reg & IRQ_E_USBIN_UV_BIT) ? false : true;
 	/* USB removed */
 	if (!chip->usb_present)
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, false);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, false);
 	/* USB inserted */
 	else
-		extcon_set_cable_state_(chip->extcon, EXTCON_USB, true);
+		extcon_set_state_sync(chip->extcon, EXTCON_USB, true);
 
 	pr_debug("usb %s at boot\n", chip->usb_present ? "present" : "absent");
 
@@ -4074,8 +4071,8 @@ static int smb1360_jeita_init(struct smb1360_chip *chip)
 			rc = smb1360_masked_write(chip, CFG_FVC_REG,
 					FLT_VTG_COMP_MASK, temp);
 			if (rc < 0) {
-				dev_err(chip->dev, "Couldn't set VFLT compensation = %d",
-									rc);
+				dev_err(chip->dev,
+				  "Couldn't set VFLT compensation = %d\n", rc);
 				return rc;
 			}
 
@@ -4503,7 +4500,7 @@ static void smb1360_delayed_init_work_fn(struct work_struct *work)
 		 * FG access timed-out, force a FG reset and queue the
 		 * worker again to retry the initialization.
 		 */
-		pr_debug("delayed hw init timed-out, retry!");
+		pr_debug("delayed hw init timed-out, retry!\n");
 		rc = smb1360_force_fg_reset(chip);
 		if (rc) {
 			pr_err("couldn't reset FG, rc = %d\n", rc);
@@ -4517,19 +4514,17 @@ static void smb1360_delayed_init_work_fn(struct work_struct *work)
 
 static int smb_parse_batt_id(struct smb1360_chip *chip)
 {
-	int rc = 0, rpull = 0, vref = 0;
-	int64_t denom, batt_id_uv;
+	int rc = 0, rpull = 0, vref = 0, batt_id_uv;
+	int64_t denom;
 	struct device_node *node = chip->dev->of_node;
-	struct qpnp_vadc_result result;
 
-	chip->vadc_dev = qpnp_get_vadc(chip->dev, "smb1360");
-	if (IS_ERR(chip->vadc_dev)) {
-		rc = PTR_ERR(chip->vadc_dev);
-		if (rc == -EPROBE_DEFER)
-			pr_err("vadc not found - defer rc=%d\n", rc);
-		else
-			pr_err("vadc property missing, rc=%d\n", rc);
-
+	chip->lr_mux2_batt_id  = iio_channel_get(chip->dev, "batt_id");
+	if (IS_ERR(chip->lr_mux2_batt_id)) {
+		if (PTR_ERR(chip->lr_mux2_batt_id) != -EPROBE_DEFER)
+			pr_err("batt_id unavailable %ld\n",
+				PTR_ERR(chip->lr_mux2_batt_id));
+		rc = PTR_ERR(chip->lr_mux2_batt_id);
+		chip->lr_mux2_batt_id = NULL;
 		return rc;
 	}
 
@@ -4560,13 +4555,11 @@ static int smb_parse_batt_id(struct smb1360_chip *chip)
 	}
 
 	/* read battery ID */
-	rc = qpnp_vadc_read(chip->vadc_dev, LR_MUX2_BAT_ID, &result);
-	if (rc) {
-		pr_err("error reading batt id channel = %d, rc = %d\n",
-					LR_MUX2_BAT_ID, rc);
+	rc = iio_read_channel_processed(chip->lr_mux2_batt_id, &batt_id_uv);
+	if (rc < 0) {
+		pr_err("error reading batt id channel : rc = %d\n", rc);
 		return rc;
 	}
-	batt_id_uv = result.physical;
 
 	if (batt_id_uv == 0) {
 		/* vadc not correct or batt id line grounded, report 0 kohms */
@@ -4968,7 +4961,7 @@ static int smb_parse_dt(struct smb1360_chip *chip)
 
 	if (of_property_read_bool(node, "qcom,fg-reset-at-pon")) {
 		chip->fg_reset_at_pon = true;
-		rc = of_property_read_u32(node, "qcom,fg-reset-thresold-mv",
+		rc = of_property_read_u32(node, "qcom,fg-reset-threshold-mv",
 						&chip->fg_reset_threshold_mv);
 		if (rc) {
 			pr_debug("FG reset voltage threshold not specified using 50mV\n");
@@ -5282,7 +5275,7 @@ fail_hw_init:
 		regulator_unregister(chip->otg_vreg.rdev);
 destroy_mutex:
 	power_supply_unregister(chip->usb_psy);
-	wakeup_source_trash(&chip->smb1360_ws.source);
+	wakeup_source_unregister(chip->smb1360_ws.source);
 	mutex_destroy(&chip->read_write_lock);
 	mutex_destroy(&chip->parallel_chg_lock);
 	mutex_destroy(&chip->otp_gain_lock);
@@ -5296,12 +5289,13 @@ destroy_mutex:
 static int smb1360_remove(struct i2c_client *client)
 {
 	struct smb1360_chip *chip = i2c_get_clientdata(client);
+
 	if (chip->otg_vreg.rdev)
 		regulator_unregister(chip->otg_vreg.rdev);
 
 	power_supply_unregister(chip->usb_psy);
 	power_supply_unregister(chip->batt_psy);
-	wakeup_source_trash(&chip->smb1360_ws.source);
+	wakeup_source_unregister(chip->smb1360_ws.source);
 	mutex_destroy(&chip->charging_disable_lock);
 	mutex_destroy(&chip->current_change_lock);
 	mutex_destroy(&chip->read_write_lock);
@@ -5434,7 +5428,6 @@ MODULE_DEVICE_TABLE(i2c, smb1360_id);
 static struct i2c_driver smb1360_driver = {
 	.driver		= {
 		.name		= "smb1360-chg-fg",
-		.owner		= THIS_MODULE,
 		.of_match_table	= smb1360_match_table,
 		.pm		= &smb1360_pm_ops,
 	},

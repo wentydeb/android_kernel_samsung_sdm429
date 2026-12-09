@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+/*
+ * Copyright (c) 2017-2018, 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ */
+
 #ifndef _SDE_DRM_H_
 #define _SDE_DRM_H_
 
@@ -48,6 +54,8 @@
  *                                  alpha pre-multiplied. Apply
  *                                  pre-multiplication. If fg plane alpha is
  *                                  less than 0xff, apply modulation as well.
+ * @SDE_DRM_BLEND_OP_LAYER_COLOR:   Blend_op type for layer color component,
+ *                                  apply a constant blend operation.
  * @SDE_DRM_BLEND_OP_MAX:           Used to track maximum blend operation
  *                                  possible by mdp.
  */
@@ -55,7 +63,8 @@
 #define SDE_DRM_BLEND_OP_OPAQUE         1
 #define SDE_DRM_BLEND_OP_PREMULTIPLIED  2
 #define SDE_DRM_BLEND_OP_COVERAGE       3
-#define SDE_DRM_BLEND_OP_MAX            4
+#define SDE_DRM_BLEND_OP_LAYER_COLOR    4
+#define SDE_DRM_BLEND_OP_MAX            5
 
 /**
  * Bit masks for "src_config" property
@@ -212,6 +221,17 @@ struct sde_drm_de_v1 {
 	int16_t adjust_c[SDE_MAX_DE_CURVES];
 };
 
+/*
+ * Scaler configuration flags
+ */
+
+/* Disable dynamic expansion */
+#define SDE_DYN_EXP_DISABLE 0x1
+
+#define SDE_DRM_QSEED3LITE
+#define SDE_DRM_QSEED4
+#define SDE_DRM_INLINE_PREDOWNSCALE
+
 /**
  * struct sde_drm_scaler_v2 - version 2 of struct sde_drm_scaler
  * @enable:            Scaler enable
@@ -240,6 +260,14 @@ struct sde_drm_de_v1 {
  * @y_rgb_sep_lut_idx: Y/RGB separable LUT index
  * @uv_sep_lut_idx:    UV separable LUT index
  * @de:                Detail enhancer settings
+ * @dir_weight:        Directional Weight
+ * @unsharp_mask_blend: Unsharp Blend Filter Ratio
+ * @de_blend:          Ratio of two unsharp mask filters
+ * @flags:             Scaler configuration flags
+ * @pre_downscale_x_0  Pre-downscale ratio, x-direction, plane 0(Y/RGB)
+ * @pre_downscale_x_1  Pre-downscale ratio, x-direction, plane 1(UV)
+ * @pre_downscale_y_0  Pre-downscale ratio, y-direction, plane 0(Y/RGB)
+ * @pre_downscale_y_1  Pre-downscale ratio, y-direction, plane 1(UV)
  */
 struct sde_drm_scaler_v2 {
 	/*
@@ -293,6 +321,18 @@ struct sde_drm_scaler_v2 {
 	 * Detail enhancer settings
 	 */
 	struct sde_drm_de_v1 de;
+	uint32_t dir_weight;
+	uint32_t unsharp_mask_blend;
+	uint32_t de_blend;
+	uint32_t flags;
+
+	/*
+	 * Inline pre-downscale settings
+	 */
+	uint32_t pre_downscale_x_0;
+	uint32_t pre_downscale_x_1;
+	uint32_t pre_downscale_y_0;
+	uint32_t pre_downscale_y_1;
 };
 
 /* Number of dest scalers supported */
@@ -446,4 +486,19 @@ struct sde_drm_roi_v1 {
 #define SDE_MODE_DPMS_SUSPEND	4
 #define SDE_MODE_DPMS_OFF	5
 
+/**
+ * sde recovery events for notifying client
+ */
+#define SDE_RECOVERY_SUCCESS		0
+#define SDE_RECOVERY_CAPTURE		1
+#define SDE_RECOVERY_HARD_RESET		2
+
+/* display format modifiers */
+/*
+ * QTI planar fsc Tile Format
+ *
+ * Refers to a tile variant of the planar format.
+ * Implementation may be platform and base-format specific.
+ */
+#define DRM_FORMAT_MOD_QCOM_FSC_TILE       fourcc_mod_code(QCOM, 0x10)
 #endif /* _SDE_DRM_H_ */

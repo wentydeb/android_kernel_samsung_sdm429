@@ -1,13 +1,6 @@
-/* Copyright (c) 2015-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2015-2019, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -33,9 +26,6 @@
 #include "wil_platform.h"
 #include "msm_11ad.h"
 
-#define SMMU_BASE	0x20000000 /* Device address range base */
-#define SMMU_SIZE	((SZ_1G * 4ULL) - SMMU_BASE)
-
 #define WIGIG_ENABLE_DELAY	50
 
 #define WIGIG_SUBSYS_NAME	"WIGIG"
@@ -46,11 +36,12 @@
 #define VDD_MIN_UV	1028000
 #define VDD_MAX_UV	1028000
 #define VDD_MAX_UA	575000
-#define VDDIO_MIN_UV	1950000
+#define VDDIO_MIN_UV	1824000
 #define VDDIO_MAX_UV	2040000
 #define VDDIO_MAX_UA	70300
-
-#define PCIE20_CAP_LINKCTRLSTATUS 0x80
+#define VDD_LDO_MIN_UV	1800000
+#define VDD_LDO_MAX_UV	1800000
+#define VDD_LDO_MAX_UA	100000
 
 #define WIGIG_MIN_CPU_BOOST_KBPS	150000
 
@@ -98,16 +89,10 @@ struct msm11ad_ctx {
 	u32 rc_index; /* PCIE root complex index */
 	struct pci_dev *pcidev;
 	struct pci_saved_state *pristine_state;
-	bool l1_enabled_in_enum;
+	struct pci_saved_state *golden_state;
+	struct msm_pcie_register_event pci_event;
 
-	/* SMMU */
-	bool use_smmu; /* have SMMU enabled? */
-	int smmu_s1_en;
-	int smmu_fast_map;
-	int smmu_coherent;
-	struct dma_iommu_mapping *mapping;
-	u32 smmu_base;
-	u32 smmu_size;
+	int smmu_s1_bypass;
 
 	/* bus frequency scaling */
 	struct msm_bus_scale_pdata *bus_scale;
@@ -130,15 +115,18 @@ struct msm11ad_ctx {
 	/* external vregs and clocks */
 	struct msm11ad_vreg vdd;
 	struct msm11ad_vreg vddio;
-	struct msm11ad_clk rf_clk3;
-	struct msm11ad_clk rf_clk3_pin;
+	struct msm11ad_vreg vdd_ldo;
+	struct msm11ad_clk rf_clk;
+	struct msm11ad_clk rf_clk_pin;
 
 	/* cpu boost support */
 	bool use_cpu_boost;
 	bool is_cpu_boosted;
-	struct cpumask boost_cpu;
+	struct cpumask boost_cpu_0;
+	struct cpumask boost_cpu_1;
 
 	bool keep_radio_on_during_sleep;
+	bool use_ap_ps;
 	int features;
 };
 
@@ -177,7 +165,7 @@ static int msm_11ad_init_vreg(struct device *dev,
 		goto out;
 	}
 
-	dev_info(dev, "%s: %s initialized successfully\n", __func__, name);
+	dev_dbg(dev, "%s: %s initialized successfully\n", __func__, name);
 
 out:
 	return rc;
@@ -188,7 +176,7 @@ static int msm_11ad_release_vreg(struct device *dev, struct msm11ad_vreg *vreg)
 	if (!vreg || !vreg->reg)
 		return 0;
 
-	dev_info(dev, "%s: %s released\n", __func__, vreg->name);
+	dev_dbg(dev, "%s: %s released\n", __func__, vreg->name);
 
 	devm_regulator_put(vreg->reg);
 	vreg->reg = NULL;
@@ -211,14 +199,14 @@ static int msm_11ad_init_clk(struct device *dev, struct msm11ad_clk *clk,
 		rc = PTR_ERR(clk->clk);
 		if (rc == -ENOENT)
 			rc = -EPROBE_DEFER;
-		dev_err(dev, "%s: failed to get %s rc %d",
+		dev_err(dev, "%s: failed to get %s rc %d\n",
 				__func__, name, rc);
 		kfree(clk->name);
 		clk->clk = NULL;
 		goto out;
 	}
 
-	dev_info(dev, "%s: %s initialized successfully\n", __func__, name);
+	dev_dbg(dev, "%s: %s initialized successfully\n", __func__, name);
 
 out:
 	return rc;
@@ -229,7 +217,7 @@ static int msm_11ad_release_clk(struct device *dev, struct msm11ad_clk *clk)
 	if (!clk || !clk->clk)
 		return 0;
 
-	dev_info(dev, "%s: %s released\n", __func__, clk->name);
+	dev_dbg(dev, "%s: %s released\n", __func__, clk->name);
 
 	devm_clk_put(dev, clk->clk);
 	clk->clk = NULL;
@@ -263,8 +251,18 @@ static int msm_11ad_init_vregs(struct msm11ad_ctx *ctx)
 	ctx->vddio.min_uV = VDDIO_MIN_UV;
 	ctx->vddio.max_uA = VDDIO_MAX_UA;
 
+	rc = msm_11ad_init_vreg(dev, &ctx->vdd_ldo, "vdd-ldo");
+	if (rc)
+		goto vdd_ldo_fail;
+
+	ctx->vdd_ldo.max_uV = VDD_LDO_MAX_UV;
+	ctx->vdd_ldo.min_uV = VDD_LDO_MIN_UV;
+	ctx->vdd_ldo.max_uA = VDD_LDO_MAX_UA;
+
 	return rc;
 
+vdd_ldo_fail:
+	msm_11ad_release_vreg(dev, &ctx->vddio);
 vddio_fail:
 	msm_11ad_release_vreg(dev, &ctx->vdd);
 out:
@@ -273,6 +271,7 @@ out:
 
 static void msm_11ad_release_vregs(struct msm11ad_ctx *ctx)
 {
+	msm_11ad_release_vreg(ctx->dev, &ctx->vdd_ldo);
 	msm_11ad_release_vreg(ctx->dev, &ctx->vdd);
 	msm_11ad_release_vreg(ctx->dev, &ctx->vddio);
 }
@@ -340,7 +339,7 @@ static int msm_11ad_enable_vreg(struct msm11ad_ctx *ctx,
 
 	vreg->enabled = true;
 
-	dev_info(dev, "%s: %s enabled\n", __func__, vreg->name);
+	dev_dbg(dev, "%s: %s enabled\n", __func__, vreg->name);
 
 	return rc;
 
@@ -370,7 +369,7 @@ static int msm_11ad_disable_vreg(struct msm11ad_ctx *ctx,
 	msm_11ad_cfg_vreg(dev, vreg, false);
 	vreg->enabled = false;
 
-	dev_info(dev, "%s: %s disabled\n", __func__, vreg->name);
+	dev_dbg(dev, "%s: %s disabled\n", __func__, vreg->name);
 
 out:
 	return rc;
@@ -388,8 +387,14 @@ static int msm_11ad_enable_vregs(struct msm11ad_ctx *ctx)
 	if (rc)
 		goto vddio_fail;
 
+	rc = msm_11ad_enable_vreg(ctx, &ctx->vdd_ldo);
+	if (rc)
+		goto vdd_ldo_fail;
+
 	return rc;
 
+vdd_ldo_fail:
+	msm_11ad_disable_vreg(ctx, &ctx->vddio);
 vddio_fail:
 	msm_11ad_disable_vreg(ctx, &ctx->vdd);
 out:
@@ -398,10 +403,11 @@ out:
 
 static int msm_11ad_disable_vregs(struct msm11ad_ctx *ctx)
 {
-	if (!ctx->vdd.reg && !ctx->vddio.reg)
+	if (!ctx->vdd.reg && !ctx->vddio.reg && !ctx->vdd_ldo.reg)
 		goto out;
 
 	/* ignore errors on disable vreg */
+	msm_11ad_disable_vreg(ctx, &ctx->vdd_ldo);
 	msm_11ad_disable_vreg(ctx, &ctx->vdd);
 	msm_11ad_disable_vreg(ctx, &ctx->vddio);
 
@@ -453,13 +459,13 @@ static int msm_11ad_enable_clocks(struct msm11ad_ctx *ctx)
 {
 	int rc;
 
-	rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk3);
+	rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk);
 	if (rc)
 		return rc;
 
-	rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk3_pin);
+	rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk_pin);
 	if (rc)
-		msm_11ad_disable_clk(ctx, &ctx->rf_clk3);
+		msm_11ad_disable_clk(ctx, &ctx->rf_clk);
 
 	return rc;
 }
@@ -468,72 +474,37 @@ static int msm_11ad_init_clocks(struct msm11ad_ctx *ctx)
 {
 	int rc;
 	struct device *dev = ctx->dev;
+	int rf_clk_pin_idx;
 
 	if (!of_property_read_bool(dev->of_node, "qcom,use-ext-clocks"))
 		return 0;
 
-	rc = msm_11ad_init_clk(dev, &ctx->rf_clk3, "rf_clk3_clk");
+	rc = msm_11ad_init_clk(dev, &ctx->rf_clk, "rf_clk");
 	if (rc)
 		return rc;
 
-	rc = msm_11ad_init_clk(dev, &ctx->rf_clk3_pin, "rf_clk3_pin_clk");
-	if (rc)
-		msm_11ad_release_clk(ctx->dev, &ctx->rf_clk3);
+	rf_clk_pin_idx = of_property_match_string(dev->of_node, "clock-names",
+						   "rf_clk_pin_clk");
+	if (rf_clk_pin_idx >= 0) {
+		rc = msm_11ad_init_clk(dev, &ctx->rf_clk_pin,
+				       "rf_clk_pin_clk");
+		if (rc)
+			msm_11ad_release_clk(ctx->dev, &ctx->rf_clk);
+	}
 
 	return rc;
 }
 
 static void msm_11ad_release_clocks(struct msm11ad_ctx *ctx)
 {
-	msm_11ad_release_clk(ctx->dev, &ctx->rf_clk3_pin);
-	msm_11ad_release_clk(ctx->dev, &ctx->rf_clk3);
+	msm_11ad_release_clk(ctx->dev, &ctx->rf_clk_pin);
+	msm_11ad_release_clk(ctx->dev, &ctx->rf_clk);
 }
 
 static void msm_11ad_disable_clocks(struct msm11ad_ctx *ctx)
 {
-	msm_11ad_disable_clk(ctx, &ctx->rf_clk3_pin);
-	msm_11ad_disable_clk(ctx, &ctx->rf_clk3);
-}
-
-int msm_11ad_ctrl_aspm_l1(struct msm11ad_ctx *ctx, bool enable)
-{
-	int rc;
-	u32 val;
-	struct pci_dev *pdev = ctx->pcidev;
-	bool l1_enabled;
-
-	/* Read current state */
-	rc = pci_read_config_dword(pdev,
-				   PCIE20_CAP_LINKCTRLSTATUS, &val);
-	if (rc) {
-		dev_err(ctx->dev,
-			"reading PCIE20_CAP_LINKCTRLSTATUS failed:%d\n", rc);
-		return rc;
-	}
-	dev_dbg(ctx->dev, "PCIE20_CAP_LINKCTRLSTATUS read returns 0x%x\n", val);
-
-	l1_enabled = val & PCI_EXP_LNKCTL_ASPM_L1;
-	if (l1_enabled == enable) {
-		dev_dbg(ctx->dev, "ASPM_L1 is already %s\n",
-			l1_enabled ? "enabled" : "disabled");
-		return 0;
-	}
-
-	if (enable)
-		val |= PCI_EXP_LNKCTL_ASPM_L1; /* enable bit 1 */
-	else
-		val &= ~PCI_EXP_LNKCTL_ASPM_L1; /* disable bit 1 */
-
-	dev_dbg(ctx->dev, "writing PCIE20_CAP_LINKCTRLSTATUS (val 0x%x)\n",
-		val);
-	rc = pci_write_config_dword(pdev,
-				    PCIE20_CAP_LINKCTRLSTATUS, val);
-	if (rc)
-		dev_err(ctx->dev,
-			"writing PCIE20_CAP_LINKCTRLSTATUS (val 0x%x) failed:%d\n",
-			val, rc);
-
-	return rc;
+	msm_11ad_disable_clk(ctx, &ctx->rf_clk_pin);
+	msm_11ad_disable_clk(ctx, &ctx->rf_clk);
 }
 
 static int msm_11ad_turn_device_power_off(struct msm11ad_ctx *ctx)
@@ -606,13 +577,13 @@ static int msm_11ad_suspend_power_off(void *handle)
 
 	pcidev = ctx->pcidev;
 
-	msm_pcie_shadow_control(ctx->pcidev, 0);
-
+	/* free the old saved state and save the latest state */
 	rc = pci_save_state(pcidev);
 	if (rc) {
 		dev_err(ctx->dev, "pci_save_state failed :%d\n", rc);
 		goto out;
 	}
+	kfree(ctx->pristine_state);
 	ctx->pristine_state = pci_store_saved_state(pcidev);
 
 	rc = msm_pcie_pm_control(MSM_PCIE_SUSPEND, pcidev->bus->number,
@@ -626,6 +597,72 @@ static int msm_11ad_suspend_power_off(void *handle)
 	rc = msm_11ad_turn_device_power_off(ctx);
 
 out:
+	return rc;
+}
+
+static int ops_pci_linkdown_recovery(void *handle)
+{
+	struct msm11ad_ctx *ctx = handle;
+	struct pci_dev *pcidev;
+	int rc;
+
+	if (!ctx) {
+		pr_err("11ad pci_linkdown_recovery: No context\n");
+		return -ENODEV;
+	}
+
+	pcidev = ctx->pcidev;
+
+	/* suspend */
+	dev_dbg(ctx->dev, "11ad pci_linkdown_recovery, suspend the device\n");
+	pci_disable_device(pcidev);
+	rc = msm_pcie_pm_control(MSM_PCIE_SUSPEND, pcidev->bus->number,
+				 pcidev, NULL, 0);
+	if (rc) {
+		dev_err(ctx->dev, "msm_pcie_pm_control(SUSPEND) failed: %d\n",
+			rc);
+		goto out;
+	}
+
+	rc = msm_11ad_turn_device_power_off(ctx);
+	if (rc) {
+		dev_err(ctx->dev, "failed to turn off device: %d\n",
+			rc);
+		goto out;
+	}
+
+	/* resume */
+	rc = msm_11ad_turn_device_power_on(ctx);
+	if (rc)
+		goto out;
+
+	rc = msm_pcie_pm_control(MSM_PCIE_RESUME, pcidev->bus->number,
+				 pcidev, NULL, 0);
+	if (rc) {
+		dev_err(ctx->dev, "msm_pcie_pm_control(RESUME) failed: %d\n",
+			rc);
+		goto err_disable_power;
+	}
+
+	pci_set_power_state(pcidev, PCI_D0);
+
+	if (ctx->golden_state)
+		pci_load_saved_state(pcidev, ctx->golden_state);
+	pci_restore_state(pcidev);
+
+	rc = pci_enable_device(pcidev);
+	if (rc) {
+		dev_err(ctx->dev, "pci_enable_device failed (%d)\n", rc);
+		goto err_disable_power;
+	}
+
+	pci_set_master(pcidev);
+
+out:
+	return rc;
+
+err_disable_power:
+	msm_11ad_turn_device_power_off(ctx);
 	return rc;
 }
 
@@ -646,11 +683,10 @@ static int ops_suspend(void *handle, bool keep_device_power)
 
 	pcidev = ctx->pcidev;
 
-	msm_pcie_shadow_control(pcidev, 0);
-
 	dev_dbg(ctx->dev, "disable device and save config\n");
 	pci_disable_device(pcidev);
 	pci_save_state(pcidev);
+	kfree(ctx->pristine_state);
 	ctx->pristine_state = pci_store_saved_state(pcidev);
 	dev_dbg(ctx->dev, "moving to D3\n");
 	pci_set_power_state(pcidev, PCI_D3hot);
@@ -696,23 +732,8 @@ static int msm_11ad_resume_power_on(void *handle)
 		pci_load_saved_state(ctx->pcidev, ctx->pristine_state);
 	pci_restore_state(ctx->pcidev);
 
-	msm_pcie_shadow_control(ctx->pcidev, 1);
-
-	/* Disable L1, in case it is enabled */
-	if (ctx->l1_enabled_in_enum) {
-		rc = msm_11ad_ctrl_aspm_l1(ctx, false);
-		if (rc) {
-			dev_err(ctx->dev,
-				"failed to disable L1, rc %d\n", rc);
-			goto err_suspend_rc;
-		}
-	}
-
 	return 0;
 
-err_suspend_rc:
-	msm_pcie_pm_control(MSM_PCIE_SUSPEND, pcidev->bus->number,
-			    pcidev, NULL, 0);
 err_disable_power:
 	msm_11ad_turn_device_power_off(ctx);
 	return rc;
@@ -754,8 +775,6 @@ static int ops_resume(void *handle, bool device_powered_on)
 		goto out;
 	}
 
-	msm_pcie_shadow_control(pcidev, 1);
-
 	dev_dbg(ctx->dev, "pci set master\n");
 	pci_set_master(pcidev);
 
@@ -763,90 +782,10 @@ out:
 	return rc;
 }
 
-static int msm_11ad_smmu_init(struct msm11ad_ctx *ctx)
-{
-	int atomic_ctx = 1;
-	int rc;
-	int force_pt_coherent = 1;
-	int smmu_bypass = !ctx->smmu_s1_en;
-
-	if (!ctx->use_smmu)
-		return 0;
-
-	dev_info(ctx->dev, "Initialize SMMU, bypass=%d, fastmap=%d, coherent=%d\n",
-		 smmu_bypass, ctx->smmu_fast_map, ctx->smmu_coherent);
-
-	ctx->mapping = arm_iommu_create_mapping(&platform_bus_type,
-						ctx->smmu_base, ctx->smmu_size);
-	if (IS_ERR_OR_NULL(ctx->mapping)) {
-		rc = PTR_ERR(ctx->mapping) ?: -ENODEV;
-		dev_err(ctx->dev, "Failed to create IOMMU mapping (%d)\n", rc);
-		return rc;
-	}
-
-	rc = iommu_domain_set_attr(ctx->mapping->domain,
-				   DOMAIN_ATTR_ATOMIC,
-				   &atomic_ctx);
-	if (rc) {
-		dev_err(ctx->dev, "Set atomic attribute to SMMU failed (%d)\n",
-			rc);
-		goto release_mapping;
-	}
-
-	if (smmu_bypass) {
-		rc = iommu_domain_set_attr(ctx->mapping->domain,
-					   DOMAIN_ATTR_S1_BYPASS,
-					   &smmu_bypass);
-		if (rc) {
-			dev_err(ctx->dev, "Set bypass attribute to SMMU failed (%d)\n",
-				rc);
-			goto release_mapping;
-		}
-	} else {
-		/* Set dma-coherent and page table coherency */
-		if (ctx->smmu_coherent) {
-			arch_setup_dma_ops(&ctx->pcidev->dev, 0, 0, NULL, true);
-			rc = iommu_domain_set_attr(ctx->mapping->domain,
-				   DOMAIN_ATTR_PAGE_TABLE_FORCE_COHERENT,
-				   &force_pt_coherent);
-			if (rc) {
-				dev_err(ctx->dev,
-					"Set SMMU PAGE_TABLE_FORCE_COHERENT attr failed (%d)\n",
-					rc);
-				goto release_mapping;
-			}
-		}
-
-		if (ctx->smmu_fast_map) {
-			rc = iommu_domain_set_attr(ctx->mapping->domain,
-						   DOMAIN_ATTR_FAST,
-						   &ctx->smmu_fast_map);
-			if (rc) {
-				dev_err(ctx->dev, "Set fast attribute to SMMU failed (%d)\n",
-					rc);
-				goto release_mapping;
-			}
-		}
-	}
-
-	rc = arm_iommu_attach_device(&ctx->pcidev->dev, ctx->mapping);
-	if (rc) {
-		dev_err(ctx->dev, "arm_iommu_attach_device failed (%d)\n", rc);
-		goto release_mapping;
-	}
-	dev_info(ctx->dev, "attached to IOMMU\n");
-
-	return 0;
-release_mapping:
-	arm_iommu_release_mapping(ctx->mapping);
-	ctx->mapping = NULL;
-	return rc;
-}
-
 static int msm_11ad_ssr_shutdown(const struct subsys_desc *subsys,
 				 bool force_stop)
 {
-	pr_info("%s(%p,%d)\n", __func__, subsys, force_stop);
+	pr_info("%s(%pK,%d)\n", __func__, subsys, force_stop);
 	/* nothing is done in shutdown. We do full recovery in powerup */
 	return 0;
 }
@@ -857,7 +796,7 @@ static int msm_11ad_ssr_powerup(const struct subsys_desc *subsys)
 	struct platform_device *pdev;
 	struct msm11ad_ctx *ctx;
 
-	pr_info("%s(%p)\n", __func__, subsys);
+	pr_info("%s(%pK)\n", __func__, subsys);
 
 	pdev = to_platform_device(subsys->dev);
 	ctx = platform_get_drvdata(pdev);
@@ -867,7 +806,7 @@ static int msm_11ad_ssr_powerup(const struct subsys_desc *subsys)
 
 	if (ctx->recovery_in_progress) {
 		if (ctx->rops.fw_recovery && ctx->wil_handle) {
-			dev_info(ctx->dev, "requesting FW recovery\n");
+			dev_dbg(ctx->dev, "requesting FW recovery\n");
 			rc = ctx->rops.fw_recovery(ctx->wil_handle);
 		}
 		ctx->recovery_in_progress = false;
@@ -1016,32 +955,66 @@ out_rc:
 
 static void msm_11ad_init_cpu_boost(struct msm11ad_ctx *ctx)
 {
-	unsigned int minfreq = 0, maxfreq = 0, freq;
+	unsigned int cpu0freq, freq;
 	int i, boost_cpu = 0;
 
+	cpu0freq = cpufreq_quick_get_max(0);
 	for_each_possible_cpu(i) {
 		freq = cpufreq_quick_get_max(i);
-		if (freq > maxfreq) {
-			maxfreq = freq;
+		if (freq > cpu0freq) {
 			boost_cpu = i;
+			break;
 		}
-		if (!minfreq || freq < minfreq)
-			minfreq = freq;
 	}
 
-	if (minfreq != maxfreq) {
+	if (boost_cpu) {
 		/*
-		 * use first big core for boost, to be compatible with WLAN
+		 * use first 2 big cores for boost, to be compatible with WLAN
 		 * which assigns big cores from the last index
 		 */
 		ctx->use_cpu_boost = true;
-		cpumask_clear(&ctx->boost_cpu);
-		cpumask_set_cpu(boost_cpu, &ctx->boost_cpu);
-		dev_info(ctx->dev, "CPU boost: will use core %d\n", boost_cpu);
+		cpumask_clear(&ctx->boost_cpu_0);
+		cpumask_clear(&ctx->boost_cpu_1);
+		cpumask_set_cpu(boost_cpu, &ctx->boost_cpu_0);
+		if (boost_cpu < (nr_cpu_ids - 1)) {
+			cpumask_set_cpu(boost_cpu + 1, &ctx->boost_cpu_1);
+			dev_info(ctx->dev, "CPU boost: will use cores %d - %d\n",
+				 boost_cpu, boost_cpu + 1);
+		} else {
+			cpumask_set_cpu(boost_cpu, &ctx->boost_cpu_1);
+			dev_info(ctx->dev, "CPU boost: will use core %d\n",
+				 boost_cpu);
+		}
 	} else {
 		ctx->use_cpu_boost = false;
 		dev_info(ctx->dev, "CPU boost disabled, uniform topology\n");
 	}
+}
+
+static void msm_11ad_pci_event_cb(struct msm_pcie_notify *notify)
+{
+	struct pci_dev *pcidev = notify->user;
+	struct msm11ad_ctx *ctx = pcidev2ctx(pcidev);
+
+	if (!ctx)
+		return;
+
+	if (!ctx->rops.notify || !ctx->wil_handle) {
+		dev_info(ctx->dev,
+			 "no registered notif CB, cannot hadle pci notifications\n");
+		return;
+	}
+
+	switch (notify->event) {
+	case MSM_PCIE_EVENT_LINKDOWN:
+		dev_err(ctx->dev, "PCIe linkdown\n");
+		ctx->rops.notify(ctx->wil_handle,
+				 WIL_PLATFORM_NOTIF_PCI_LINKDOWN);
+		break;
+	default:
+		break;
+	}
+
 }
 
 static int msm_11ad_probe(struct platform_device *pdev)
@@ -1051,14 +1024,18 @@ static int msm_11ad_probe(struct platform_device *pdev)
 	struct device_node *of_node = dev->of_node;
 	struct device_node *rc_node;
 	struct pci_dev *pcidev = NULL;
-	u32 smmu_mapping[2];
 	int rc, i;
-	u32 val;
 	bool pcidev_found = false;
+	struct msm_pcie_register_event *pci_event;
+
+	if (!try_module_get(THIS_MODULE))
+		return -ENODEV;
 
 	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
-	if (!ctx)
-		return -ENOMEM;
+	if (!ctx) {
+		rc = -ENOMEM;
+		goto out_module;
+	}
 
 	ctx->dev = dev;
 
@@ -1078,7 +1055,7 @@ static int msm_11ad_probe(struct platform_device *pdev)
 	 *	qcom,msm-bus,vectors-KBps =
 	 *		<100 512 0 0>,
 	 *		<100 512 600000 800000>;
-	 *	qcom,smmu-support;
+	 *	qcom,use-ap-power-save; (ctx->use_ap_ps)
 	 *};
 	 * rc_node stands for "qcom,pcie", selected entries:
 	 * cell-index = <1>; (ctx->rc_index)
@@ -1102,50 +1079,32 @@ static int msm_11ad_probe(struct platform_device *pdev)
 	rc_node = of_parse_phandle(of_node, "qcom,pcie-parent", 0);
 	if (!rc_node) {
 		dev_err(ctx->dev, "Parent PCIE device not found\n");
-		return -EINVAL;
+		rc = -EINVAL;
+		goto out_module;
 	}
 	rc = of_property_read_u32(rc_node, "cell-index", &ctx->rc_index);
 	if (rc < 0) {
 		dev_err(ctx->dev, "Parent PCIE device index not found\n");
-		return -EINVAL;
+		rc = -EINVAL;
+		goto out_module;
 	}
-	ctx->use_smmu = of_property_read_bool(of_node, "qcom,smmu-support");
 	ctx->keep_radio_on_during_sleep = of_property_read_bool(of_node,
 		"qcom,keep-radio-on-during-sleep");
 	ctx->bus_scale = msm_bus_cl_get_pdata(pdev);
 	if (!ctx->bus_scale) {
 		dev_err(ctx->dev, "Unable to read bus-scaling from DT\n");
-		return -EINVAL;
+		rc = -EINVAL;
+		goto out_module;
 	}
-
-	ctx->smmu_s1_en = of_property_read_bool(of_node, "qcom,smmu-s1-en");
-	if (ctx->smmu_s1_en) {
-		ctx->smmu_fast_map = of_property_read_bool(
-						of_node, "qcom,smmu-fast-map");
-		ctx->smmu_coherent = of_property_read_bool(
-						of_node, "qcom,smmu-coherent");
-	}
-	rc = of_property_read_u32_array(dev->of_node, "qcom,smmu-mapping",
-			smmu_mapping, 2);
-	if (rc) {
-		dev_err(ctx->dev,
-			"Failed to read base/size smmu addresses %d, fallback to default\n",
-			rc);
-		ctx->smmu_base = SMMU_BASE;
-		ctx->smmu_size = SMMU_SIZE;
-	} else {
-		ctx->smmu_base = smmu_mapping[0];
-		ctx->smmu_size = smmu_mapping[1];
-	}
-	dev_dbg(ctx->dev, "smmu_base=0x%x smmu_sise=0x%x\n",
-		ctx->smmu_base, ctx->smmu_size);
+	ctx->use_ap_ps = of_property_read_bool(of_node,
+					       "qcom,use-ap-power-save");
 
 	/*== execute ==*/
 	/* turn device on */
 	rc = msm_11ad_init_vregs(ctx);
 	if (rc) {
 		dev_err(ctx->dev, "msm_11ad_init_vregs failed: %d\n", rc);
-		return rc;
+		goto out_module;
 	}
 	rc = msm_11ad_enable_vregs(ctx);
 	if (rc) {
@@ -1243,30 +1202,6 @@ static int msm_11ad_probe(struct platform_device *pdev)
 
 	pci_restore_state(ctx->pcidev);
 
-	/* Read current state */
-	rc = pci_read_config_dword(pcidev,
-				   PCIE20_CAP_LINKCTRLSTATUS, &val);
-	if (rc) {
-		dev_err(ctx->dev,
-			"reading PCIE20_CAP_LINKCTRLSTATUS failed:%d\n",
-			rc);
-		goto out_suspend;
-	}
-
-	ctx->l1_enabled_in_enum = val & PCI_EXP_LNKCTL_ASPM_L1;
-	dev_dbg(ctx->dev, "L1 is %s in enumeration\n",
-		ctx->l1_enabled_in_enum ? "enabled" : "disabled");
-
-	/* Disable L1, in case it is enabled */
-	if (ctx->l1_enabled_in_enum) {
-		rc = msm_11ad_ctrl_aspm_l1(ctx, false);
-		if (rc) {
-			dev_err(ctx->dev,
-				"failed to disable L1, rc %d\n", rc);
-			goto out_suspend;
-		}
-	}
-
 	if (ctx->sleep_clk_en >= 0) {
 		rc = gpio_request(ctx->sleep_clk_en, "msm_11ad");
 		if (rc < 0) {
@@ -1289,18 +1224,40 @@ static int msm_11ad_probe(struct platform_device *pdev)
 	msm_11ad_init_cpu_boost(ctx);
 
 	/* report */
-	dev_info(ctx->dev, "msm_11ad discovered. %p {\n"
+	dev_info(ctx->dev, "msm_11ad discovered. %pK {\n"
 		 "  gpio_en = %d\n"
 		 "  gpio_dc = %d\n"
 		 "  sleep_clk_en = %d\n"
 		 "  rc_index = %d\n"
-		 "  use_smmu = %d\n"
-		 "  pcidev = %p\n"
+		 "  pcidev = %pK\n"
 		 "}\n", ctx, ctx->gpio_en, ctx->gpio_dc, ctx->sleep_clk_en,
-		 ctx->rc_index, ctx->use_smmu, ctx->pcidev);
+		 ctx->rc_index, ctx->pcidev);
 
 	platform_set_drvdata(pdev, ctx);
 	device_disable_async_suspend(&pcidev->dev);
+
+	/* Save golden config space for pci linkdown recovery */
+	rc = pci_save_state(pcidev);
+	if (rc) {
+		dev_err(ctx->dev, "pci_save_state failed :%d\n", rc);
+		goto out_suspend;
+	}
+	ctx->golden_state = pci_store_saved_state(pcidev);
+
+	pci_event = &ctx->pci_event;
+	pci_event->events = MSM_PCIE_EVENT_LINKDOWN;
+	pci_event->user = ctx->pcidev;
+	pci_event->mode = MSM_PCIE_TRIGGER_CALLBACK;
+	pci_event->options = MSM_PCIE_CONFIG_NO_RECOVERY;
+	pci_event->callback = msm_11ad_pci_event_cb;
+
+	rc = msm_pcie_register_event(pci_event);
+	if (rc) {
+		dev_err(ctx->dev, "failed to register msm pcie event: %d\n",
+			rc);
+		kfree(ctx->golden_state);
+		goto out_suspend;
+	}
 
 	list_add_tail(&ctx->list, &dev_list);
 	msm_11ad_suspend_power_off(ctx);
@@ -1330,6 +1287,9 @@ out_vreg_clk:
 	msm_11ad_disable_vregs(ctx);
 	msm_11ad_release_vregs(ctx);
 
+out_module:
+	module_put(THIS_MODULE);
+
 	return rc;
 }
 
@@ -1337,11 +1297,13 @@ static int msm_11ad_remove(struct platform_device *pdev)
 {
 	struct msm11ad_ctx *ctx = platform_get_drvdata(pdev);
 
+	msm_pcie_deregister_event(&ctx->pci_event);
 	msm_11ad_ssr_deinit(ctx);
 	list_del(&ctx->list);
-	dev_info(ctx->dev, "%s: pdev %p pcidev %p\n", __func__, pdev,
+	dev_info(ctx->dev, "%s: pdev %pK pcidev %pK\n", __func__, pdev,
 		 ctx->pcidev);
 	kfree(ctx->pristine_state);
+	kfree(ctx->golden_state);
 
 	pci_dev_put(ctx->pcidev);
 	if (ctx->gpio_en >= 0) {
@@ -1359,6 +1321,8 @@ static int msm_11ad_remove(struct platform_device *pdev)
 	msm_11ad_release_clocks(ctx);
 	msm_11ad_disable_vregs(ctx);
 	msm_11ad_release_vregs(ctx);
+
+	module_put(THIS_MODULE);
 
 	return 0;
 }
@@ -1378,7 +1342,8 @@ static struct platform_driver msm_11ad_driver = {
 };
 module_platform_driver(msm_11ad_driver);
 
-static void msm_11ad_set_boost_affinity(struct msm11ad_ctx *ctx)
+static void msm_11ad_set_affinity_hint(struct msm11ad_ctx *ctx, uint irq,
+				       struct cpumask *boost_cpu)
 {
 	/*
 	 * There is a very small window where user space can change the
@@ -1389,15 +1354,14 @@ static void msm_11ad_set_boost_affinity(struct msm11ad_ctx *ctx)
 	struct irq_desc *desc;
 
 	while (retries > 0) {
-		irq_modify_status(ctx->pcidev->irq, IRQ_NO_BALANCING, 0);
-		rc = irq_set_affinity_hint(ctx->pcidev->irq, &ctx->boost_cpu);
+		irq_modify_status(irq, IRQ_NO_BALANCING, 0);
+		rc = irq_set_affinity_hint(irq, boost_cpu);
 		if (rc)
 			dev_warn(ctx->dev,
 				"Failed set affinity, rc=%d\n", rc);
-		irq_modify_status(ctx->pcidev->irq, 0, IRQ_NO_BALANCING);
-		desc = irq_to_desc(ctx->pcidev->irq);
-		if (cpumask_equal(desc->irq_common_data.affinity,
-				  &ctx->boost_cpu))
+		irq_modify_status(irq, 0, IRQ_NO_BALANCING);
+		desc = irq_to_desc(irq);
+		if (cpumask_equal(desc->irq_common_data.affinity, boost_cpu))
 			break;
 		retries--;
 	}
@@ -1406,15 +1370,30 @@ static void msm_11ad_set_boost_affinity(struct msm11ad_ctx *ctx)
 		dev_warn(ctx->dev, "failed to set CPU boost affinity\n");
 }
 
-static void msm_11ad_clear_boost_affinity(struct msm11ad_ctx *ctx)
+static void msm_11ad_set_boost_affinity(struct msm11ad_ctx *ctx)
+{
+	msm_11ad_set_affinity_hint(ctx, ctx->pcidev->irq, &ctx->boost_cpu_0);
+	/* boost rx and tx interrupts */
+	if (ctx->features & BIT(WIL_PLATFORM_FEATURE_TRIPLE_MSI))
+		msm_11ad_set_affinity_hint(ctx, ctx->pcidev->irq + 1,
+					  &ctx->boost_cpu_1);
+}
+
+static void msm_11ad_clear_affinity_hint(struct msm11ad_ctx *ctx, uint irq)
 {
 	int rc;
 
-	irq_modify_status(ctx->pcidev->irq, IRQ_NO_BALANCING, 0);
-	rc = irq_set_affinity_hint(ctx->pcidev->irq, NULL);
+	irq_modify_status(irq, IRQ_NO_BALANCING, 0);
+	rc = irq_set_affinity_hint(irq, NULL);
 	if (rc)
-		dev_warn(ctx->dev,
-			 "Failed clear affinity, rc=%d\n", rc);
+		dev_warn(ctx->dev, "Failed clear affinity, rc=%d\n", rc);
+}
+
+static void msm_11ad_clear_boost_affinity(struct msm11ad_ctx *ctx)
+{
+	msm_11ad_clear_affinity_hint(ctx, ctx->pcidev->irq);
+	if (ctx->features & BIT(WIL_PLATFORM_FEATURE_TRIPLE_MSI))
+		msm_11ad_clear_affinity_hint(ctx, ctx->pcidev->irq + 1);
 }
 
 /* hooks for the wil6210 driver */
@@ -1434,7 +1413,7 @@ static int ops_bus_request(void *handle, u32 kbps /* KBytes/Sec */)
 		 * assume we have single path (vectors[0]). If we ever
 		 * have multiple paths, need to define the behavior
 		 */
-		usecase_kbps = div64_u64(usecase->vectors[0].ib, 1000);
+		usecase_kbps = div64_u64(usecase->vectors[0].ab, 1000);
 		if (usecase_kbps >= kbps && usecase_kbps < min_kbps) {
 			min_kbps = usecase_kbps;
 			vote = i;
@@ -1487,12 +1466,6 @@ static void ops_uninit(void *handle)
 		ctx->msm_bus_handle = 0;
 	}
 
-	if (ctx->use_smmu) {
-		arm_iommu_detach_device(&ctx->pcidev->dev);
-		arm_iommu_release_mapping(ctx->mapping);
-		ctx->mapping = NULL;
-	}
-
 	memset(&ctx->rops, 0, sizeof(ctx->rops));
 	ctx->wil_handle = NULL;
 
@@ -1523,6 +1496,7 @@ static int ops_notify(void *handle, enum wil_platform_event evt)
 {
 	struct msm11ad_ctx *ctx = (struct msm11ad_ctx *)handle;
 	int rc = 0;
+	struct pci_dev *pcidev = ctx->pcidev;
 
 	switch (evt) {
 	case WIL_PLATFORM_EVT_FW_CRASH:
@@ -1530,35 +1504,40 @@ static int ops_notify(void *handle, enum wil_platform_event evt)
 		break;
 	case WIL_PLATFORM_EVT_PRE_RESET:
 		/*
-		 * Enable rf_clk3 clock before resetting the device to ensure
+		 * Enable rf_clk clock before resetting the device to ensure
 		 * stable ref clock during the device reset
 		 */
 		if (ctx->features &
 		    BIT(WIL_PLATFORM_FEATURE_FW_EXT_CLK_CONTROL)) {
-			rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk3);
+			rc = msm_11ad_enable_clk(ctx, &ctx->rf_clk);
 			if (rc) {
 				dev_err(ctx->dev,
 					"failed to enable clk, rc %d\n", rc);
 				break;
 			}
 		}
-
-		/* Re-enable L1 in case it was enabled in enumeration */
-		if (ctx->l1_enabled_in_enum) {
-			rc = msm_11ad_ctrl_aspm_l1(ctx, true);
-			if (rc)
-				dev_err(ctx->dev,
-					"failed to enable L1, rc %d\n", rc);
-		}
 		break;
 	case WIL_PLATFORM_EVT_FW_RDY:
 		/*
-		 * Disable rf_clk3 clock after the device is up to allow
+		 * Disable rf_clk clock after the device is up to allow
 		 * the device to control it via its GPIO for power saving
 		 */
 		if (ctx->features &
 		    BIT(WIL_PLATFORM_FEATURE_FW_EXT_CLK_CONTROL))
-			msm_11ad_disable_clk(ctx, &ctx->rf_clk3);
+			msm_11ad_disable_clk(ctx, &ctx->rf_clk);
+
+		/*
+		 * Save golden config space for pci linkdown recovery.
+		 * golden_state is also saved after enumeration, free the old
+		 * saved state before reallocating
+		 */
+		rc = pci_save_state(pcidev);
+		if (rc) {
+			dev_err(ctx->dev, "pci_save_state failed :%d\n", rc);
+			return rc;
+		}
+		kfree(ctx->golden_state);
+		ctx->golden_state = pci_store_saved_state(pcidev);
 		break;
 	default:
 		pr_debug("%s: Unhandled event %d\n", __func__, evt);
@@ -1580,6 +1559,14 @@ static int ops_get_capa(void *handle)
 			BIT(WIL_PLATFORM_CAPA_RADIO_ON_IN_SUSPEND) : 0) |
 		BIT(WIL_PLATFORM_CAPA_T_PWR_ON_0) |
 		BIT(WIL_PLATFORM_CAPA_EXT_CLK);
+	if (!ctx->smmu_s1_bypass)
+		capa |= BIT(WIL_PLATFORM_CAPA_SMMU);
+
+	pr_debug("%s: use AP power save is %s\n", __func__, ctx->use_ap_ps ?
+		 "allowed" : "not allowed");
+
+	if (ctx->use_ap_ps)
+		capa |= BIT(WIL_PLATFORM_CAPA_AP_PS);
 
 	return capa;
 }
@@ -1597,9 +1584,13 @@ void *msm_11ad_dev_init(struct device *dev, struct wil_platform_ops *ops,
 {
 	struct pci_dev *pcidev = to_pci_dev(dev);
 	struct msm11ad_ctx *ctx = pcidev2ctx(pcidev);
+	struct iommu_domain *domain;
+	int bypass = 0;
+	int fastmap = 0;
+	int coherent = 0;
 
 	if (!ctx) {
-		pr_err("Context not found for pcidev %p\n", pcidev);
+		pr_err("Context not found for pcidev %pK\n", pcidev);
 		return NULL;
 	}
 
@@ -1611,12 +1602,21 @@ void *msm_11ad_dev_init(struct device *dev, struct wil_platform_ops *ops,
 		return NULL;
 	}
 	dev_info(ctx->dev, "msm_bus handle 0x%x\n", ctx->msm_bus_handle);
-	/* smmu */
-	if (msm_11ad_smmu_init(ctx)) {
-		msm_bus_scale_unregister_client(ctx->msm_bus_handle);
-		ctx->msm_bus_handle = 0;
-		return NULL;
+
+	domain = iommu_get_domain_for_dev(&pcidev->dev);
+	if (domain) {
+		iommu_domain_get_attr(domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
+		iommu_domain_get_attr(domain, DOMAIN_ATTR_FAST, &fastmap);
+		iommu_domain_get_attr(domain,
+				      DOMAIN_ATTR_PAGE_TABLE_IS_COHERENT,
+				      &coherent);
+
+		dev_info(ctx->dev, "SMMU initialized, bypass=%d, fastmap=%d, coherent=%d\n",
+			 bypass, fastmap, coherent);
+	} else {
+		dev_warn(ctx->dev, "Unable to get iommu domain\n");
 	}
+	ctx->smmu_s1_bypass = bypass;
 
 	/* subsystem restart */
 	if (rops) {
@@ -1633,6 +1633,7 @@ void *msm_11ad_dev_init(struct device *dev, struct wil_platform_ops *ops,
 	ops->notify = ops_notify;
 	ops->get_capa = ops_get_capa;
 	ops->set_features = ops_set_features;
+	ops->pci_linkdown_recovery = ops_pci_linkdown_recovery;
 
 	return ctx;
 }

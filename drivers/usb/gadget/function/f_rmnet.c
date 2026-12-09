@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2011-2018, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2011-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -391,7 +392,6 @@ static int gport_rmnet_connect(struct f_rmnet *dev)
 	int			src_connection_idx = 0, dst_connection_idx = 0;
 	struct usb_gadget	*gadget = dev->cdev->gadget;
 	enum usb_ctrl		usb_bam_type;
-	int bam_pipe_num = (dev->qti_port_type == QTI_PORT_DPL) ? 1 : 0;
 
 	ret = gqti_ctrl_connect(&dev->port, dev->qti_port_type, dev->ifc_id,
 							dev->xport_type);
@@ -416,13 +416,13 @@ static int gport_rmnet_connect(struct f_rmnet *dev)
 			dst_connection_idx = usb_bam_get_connection_idx(
 						usb_bam_type, IPA_P_BAM,
 						PEER_PERIPHERAL_TO_USB,
-						USB_BAM_DEVICE, bam_pipe_num);
+						USB_BAM_DEVICE);
 		}
 		if (dev->bam_port.out) {
 			src_connection_idx = usb_bam_get_connection_idx(
 						usb_bam_type, IPA_P_BAM,
 						USB_TO_PEER_PERIPHERAL,
-						USB_BAM_DEVICE, bam_pipe_num);
+						USB_BAM_DEVICE);
 		}
 		if (dst_connection_idx < 0 || src_connection_idx < 0) {
 			pr_err("%s: usb_bam_get_connection_idx failed\n",
@@ -481,6 +481,8 @@ static void frmnet_unbind(struct usb_configuration *c, struct usb_function *f)
 	if (dev->notify_req)
 		frmnet_free_req(dev->notify, dev->notify_req);
 
+	rmnet_string_defs[0].id = 0;
+	dpl_string_defs[0].id = 0;
 	c->cdev->gadget->bam2bam_func_enabled = false;
 }
 
@@ -903,7 +905,7 @@ frmnet_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
 
 			spin_lock(&dev->lock);
 			if (list_empty(&dev->cpkt_resp_q)) {
-				pr_err("ctrl resp queue empty: ");
+				pr_err("ctrl resp queue empty:\n");
 				pr_err("req%02x.%02x v%04x i%04x l%d\n",
 					ctrl->bRequestType, ctrl->bRequest,
 					w_value, w_index, w_length);

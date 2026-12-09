@@ -1,13 +1,6 @@
-/* Copyright (c) 2016-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2016-2018,2021, The Linux Foundation. All rights reserved.
  */
 
 #define pr_fmt(fmt)	"io-pgtable-msm-secure: " fmt
@@ -22,7 +15,7 @@
 #include <linux/dma-mapping.h>
 #include <asm/cacheflush.h>
 
-#include "io-pgtable.h"
+#include <linux/io-pgtable.h>
 
 #define IOMMU_SECURE_PTBL_SIZE  3
 #define IOMMU_SECURE_PTBL_INIT  4
@@ -47,11 +40,6 @@ struct msm_secure_io_pgtable {
 
 int msm_iommu_sec_pgtbl_init(void)
 {
-	struct msm_scm_ptbl_init {
-		unsigned int paddr;
-		unsigned int size;
-		unsigned int spare;
-	} pinit = {0};
 	int psize[2] = {0, 0};
 	unsigned int spare = 0;
 	int ret, ptbl_ret = 0;
@@ -60,12 +48,7 @@ int msm_iommu_sec_pgtbl_init(void)
 	dma_addr_t paddr;
 	unsigned long attrs = 0;
 
-	struct scm_desc desc = {0};
-
-	if (!is_scm_armv8()) {
-		ret = scm_call(SCM_SVC_MP, IOMMU_SECURE_PTBL_SIZE, &spare,
-				sizeof(spare), psize, sizeof(psize));
-	} else {
+	if (is_scm_armv8()) {
 		struct scm_desc desc = {0};
 
 		desc.args[0] = spare;
@@ -74,11 +57,12 @@ int msm_iommu_sec_pgtbl_init(void)
 				IOMMU_SECURE_PTBL_SIZE), &desc);
 		psize[0] = desc.ret[0];
 		psize[1] = desc.ret[1];
+		if (ret || psize[1]) {
+			pr_err("scm call IOMMU_SECURE_PTBL_SIZE failed\n");
+			return ret;
+		}
 	}
-	if (ret || psize[1]) {
-		pr_err("scm call IOMMU_SECURE_PTBL_SIZE failed\n");
-		goto fail;
-	}
+
 	/* Now allocate memory for the secure page tables */
 	attrs = DMA_ATTR_NO_KERNEL_MAPPING;
 	dev.coherent_dma_mask = DMA_BIT_MASK(sizeof(dma_addr_t) * 8);
@@ -87,42 +71,34 @@ int msm_iommu_sec_pgtbl_init(void)
 	if (!cpu_addr) {
 		pr_err("%s: Failed to allocate %d bytes for PTBL\n",
 				__func__, psize[0]);
-		ret = -ENOMEM;
-		goto fail;
+		return -ENOMEM;
 	}
 
-	pinit.paddr = (unsigned int)paddr;
-	/* paddr may be a physical address > 4GB */
-	desc.args[0] = paddr;
-	desc.args[1] = pinit.size = psize[0];
-	desc.args[2] = pinit.spare;
-	desc.arginfo = SCM_ARGS(3, SCM_RW, SCM_VAL, SCM_VAL);
+	if (is_scm_armv8()) {
+		struct scm_desc desc = {0};
 
-	if (!is_scm_armv8()) {
-		ret = scm_call(SCM_SVC_MP, IOMMU_SECURE_PTBL_INIT, &pinit,
-				sizeof(pinit), &ptbl_ret, sizeof(ptbl_ret));
-	} else {
+		desc.args[0] = paddr;
+		desc.args[1] = psize[0];
+		desc.args[2] = 0;
+		desc.arginfo = SCM_ARGS(3, SCM_RW, SCM_VAL, SCM_VAL);
+
 		ret = scm_call2(SCM_SIP_FNID(SCM_SVC_MP,
 				IOMMU_SECURE_PTBL_INIT), &desc);
 		ptbl_ret = desc.ret[0];
-	}
-	if (ret) {
-		pr_err("scm call IOMMU_SECURE_PTBL_INIT failed\n");
-		goto fail_mem;
-	}
-	if (ptbl_ret) {
-		pr_err("scm call IOMMU_SECURE_PTBL_INIT extended ret fail\n");
-		goto fail_mem;
+
+		if (ret) {
+			pr_err("scm call IOMMU_SECURE_PTBL_INIT failed\n");
+			return ret;
+		}
+
+		if (ptbl_ret) {
+			pr_err("scm call IOMMU_SECURE_PTBL_INIT extended ret fail\n");
+			return ret;
+		}
 	}
 
 	return 0;
-
-fail_mem:
-	dma_free_attrs(&dev, psize[0], cpu_addr, paddr, attrs);
-fail:
-	return ret;
 }
-
 EXPORT_SYMBOL(msm_iommu_sec_pgtbl_init);
 
 static int msm_secure_map(struct io_pgtable_ops *ops, unsigned long iova,

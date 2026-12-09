@@ -11,8 +11,6 @@ menuconfig INPUT_TOUCHSCREEN
 
 if INPUT_TOUCHSCREEN
 
-source "drivers/input/touchscreen/synaptics_dsx_2.6/Kconfig"
-
 config TOUCHSCREEN_PROPERTIES
 	def_tristate INPUT
 	depends on INPUT
@@ -75,6 +73,7 @@ config TOUCHSCREEN_AD7879
 config TOUCHSCREEN_AD7879_I2C
 	tristate "support I2C bus connection"
 	depends on TOUCHSCREEN_AD7879 && I2C
+	select REGMAP_I2C
 	help
 	  Say Y here if you have AD7879-1/AD7889-1 hooked to an I2C bus.
 
@@ -84,6 +83,7 @@ config TOUCHSCREEN_AD7879_I2C
 config TOUCHSCREEN_AD7879_SPI
 	tristate "support SPI bus connection"
 	depends on TOUCHSCREEN_AD7879 && SPI_MASTER
+	select REGMAP_SPI
 	help
 	  Say Y here if you have AD7879-1/AD7889-1 hooked to a SPI bus.
 
@@ -92,12 +92,26 @@ config TOUCHSCREEN_AD7879_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called ad7879-spi.
 
+config TOUCHSCREEN_ADC
+	tristate "Generic ADC based resistive touchscreen"
+	depends on IIO
+	select IIO_BUFFER
+	select IIO_BUFFER_CB
+	help
+	  Say Y here if you want to use the generic ADC
+	  resistive touchscreen driver.
+
+	  If unsure, say N (but it's safe to say "Y").
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called resistive-adc-touch.ko.
+
 config TOUCHSCREEN_AR1021_I2C
-	tristate "Microchip AR1021 i2c touchscreen"
+	tristate "Microchip AR1020/1021 i2c touchscreen"
 	depends on I2C && OF
 	help
-	  Say Y here if you have the Microchip AR1021 touchscreen controller
-	  chip in your system.
+	  Say Y here if you have the Microchip AR1020 or AR1021 touchscreen
+	  controller chip in your system.
 
 	  If unsure, say N.
 
@@ -151,6 +165,18 @@ config TOUCHSCREEN_BU21013
 	  To compile this driver as a module, choose M here: the
 	  module will be called bu21013_ts.
 
+config TOUCHSCREEN_BU21029
+	tristate "Rohm BU21029 based touch panel controllers"
+	depends on I2C
+	help
+	  Say Y here if you have a Rohm BU21029 touchscreen controller
+	  connected to your system.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called bu21029_ts.
+
 config TOUCHSCREEN_CHIPONE_ICN8318
 	tristate "chipone icn8318 touchscreen controller"
 	depends on GPIOLIB || COMPILE_TEST
@@ -163,6 +189,17 @@ config TOUCHSCREEN_CHIPONE_ICN8318
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called chipone_icn8318.
+
+config TOUCHSCREEN_CHIPONE_ICN8505
+	tristate "chipone icn8505 touchscreen controller"
+	depends on I2C && ACPI
+	help
+	  Say Y here if you have a ChipOne icn8505 based I2C touchscreen.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called chipone_icn8505.
 
 config TOUCHSCREEN_CY8CTMG110
 	tristate "cy8ctmg110 touchscreen"
@@ -237,137 +274,6 @@ config TOUCHSCREEN_CYTTSP4_SPI
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called cyttsp4_spi.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5
-	tristate "Parade TrueTouch Gen5 Touchscreen Driver"
-	default n
-	help
-	  Core driver for Parade TrueTouch(tm) Standard Product
-	  Geneartion5 touchscreen controllers.
-
-	  Say Y here if you have a Parade Gen5 touchscreen.
-
-	  If unsure, say N.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called cyttsp5.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_DEVICETREE_SUPPORT
-	bool "Enable Device Tree support"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5 && OF
-	default n
-	help
-	  Devicetree parsor for Parade TrueTouch(tm) Standard Product
-	  Geneartion5 touchscreen controllers. Say Y here to enable
-	  support for device tree.
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_I2C
-	tristate "Parade TrueTouch Gen5 I2C"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	select I2C
-	default n
-	help
-	  Say Y here to enable I2C bus interface to Parade
-	  TrueTouch(tm) Standard Product Generation5 touchscreen
-	  controller.
-
-	  If unsure, say Y.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called cyttsp5_i2c.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_SPI
-	tristate "Parade TrueTouch Gen5 SPI"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	select SPI
-	help
-	  Say Y here to enable SPI bus interface to Parade
-	  TrueTouch(tm) Standard Product Generation5 touchscreen
-	  controller.
-
-	  If unsure, say N.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called cyttsp5_spi.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_MT_A
-	bool "Parade TrueTouch Gen5 MultiTouch Protocol A"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	help
-	  This option controls which MultiTouch protocol will be
-	  used to report the touch events. This depends on your
-	  usage.
-
-	  Select to enable MultiTouch touch reporting using protocol A
-	  on Parade TrueTouch(tm) Standard Product Generation4 touchscreen
-	  controller.
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_MT_B
-	bool "Parade TrueTouch Gen5 MultiTouch Protocol B"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	default n
-	help
-	  This option controls which MultiTouch protocol will be
-	  used to report the touch events. This depends on your
-	  usage.
-
-	  Select to enable MultiTouch touch reporting using protocol B
-	  on Parade TrueTouch(tm) Standard Product Generation4 touchscreen
-	  controller.
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_BUTTON
-	bool "Parade TrueTouch Gen5 MultiTouch CapSense Button"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	default n
-	help
-	  Say Y here to enable CapSense reporting on Parade
-	  TrueTouch(tm) Standard Product Generation5 touchscreen
-	  controller.
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_PROXIMITY
-	bool "Parade TrueTouch Gen5 Proximity"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	default n
-	help
-	  Say Y here to enable proximity reporting on Parade
-	  TrueTouch(tm) Standard Product Generation5 touchscreen
-	  controller.
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_DEVICE_ACCESS
-	tristate "Parade TrueTouch Gen5 MultiTouch Device Access"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5
-	default n
-	help
-	  Say Y here to enable Parade TrueTouch(tm) Standard Product
-	  Generation5 touchscreen controller device access module.
-
-	  This modules adds an interface to access touchscreen
-	  controller using driver sysfs nodes.
-
-	  If unsure, say N.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called cyttsp5_device_access.
-
-config TOUCHSCREEN_CYPRESS_CYTTSP5_DEVICE_ACCESS_API
-	bool "Enable Device Access kernel API"
-	depends on TOUCHSCREEN_CYPRESS_CYTTSP5_DEVICE_ACCESS
-	help
-	  Say Y here to enable Device access kernel API which provides
-	  access to Parade TrueTouch(tm) Standard Product Generation5
-	  touchscreen controller for other modules.
-
-	  If unsure, say N.
 
 config TOUCHSCREEN_DA9034
 	tristate "Touchscreen support for Dialog Semiconductor DA9034"
@@ -447,6 +353,16 @@ config TOUCHSCREEN_EGALAX_SERIAL
 	  To compile this driver as a module, choose M here: the
 	  module will be called egalax_ts_serial.
 
+config TOUCHSCREEN_EXC3000
+	tristate "EETI EXC3000 multi-touch panel support"
+	depends on I2C
+	help
+	  Say Y here to enable support for I2C connected EETI
+	  EXC3000 multi-touch panels.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called exc3000.
+
 config TOUCHSCREEN_FUJITSU
 	tristate "Fujitsu serial touchscreen"
 	select SERIO
@@ -474,6 +390,17 @@ config TOUCHSCREEN_GOODIX
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called goodix.
+
+config TOUCHSCREEN_HIDEEP
+	tristate "HiDeep Touch IC"
+	depends on I2C
+	help
+	  Say Y here if you have a touchscreen using HiDeep.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here : the
+	  module will be called hideep_ts.
 
 config TOUCHSCREEN_ILI210X
 	tristate "Ilitek ILI210X based touchscreen"
@@ -513,6 +440,17 @@ config TOUCHSCREEN_S3C2410
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s3c2410_ts.
+
+config TOUCHSCREEN_S6SY761
+	tristate "Samsung S6SY761 Touchscreen driver"
+	depends on I2C
+	help
+	  Say Y if you have the Samsung S6SY761 driver
+
+	  If unsure, say N
+
+	  To compile this driver as module, choose M here: the
+	  module will be called s6sy761.
 
 config TOUCHSCREEN_GUNZE
 	tristate "Gunze AHL-51S touchscreen"
@@ -678,18 +616,6 @@ config TOUCHSCREEN_INEXIO
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called inexio.
-
-config TOUCHSCREEN_INTEL_MID
-	tristate "Intel MID platform resistive touchscreen"
-	depends on INTEL_SCU_IPC
-	help
-	  Say Y here if you have a Intel MID based touchscreen in
-	  your system.
-
-	  If unsure, say N.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called intel_mid_touch.
 
 config TOUCHSCREEN_MK712
 	tristate "ICS MicroClock MK712 touchscreen"
@@ -870,7 +796,7 @@ config TOUCHSCREEN_WM831X
 
 config TOUCHSCREEN_WM97XX
 	tristate "Support for WM97xx AC97 touchscreen controllers"
-	depends on AC97_BUS
+	depends on AC97_BUS || AC97_BUS_NEW
 	help
 	  Say Y here if you have a Wolfson Microelectronics WM97xx
 	  touchscreen connected to your system. Note that this option
@@ -906,21 +832,6 @@ config TOUCHSCREEN_WM9713
 	  Say Y here to enable support for the Wolfson Microelectronics
 	  WM9713 touchscreen controller.
 
-config TOUCHSCREEN_WM97XX_ATMEL
-	tristate "WM97xx Atmel accelerated touch"
-	depends on TOUCHSCREEN_WM97XX && AVR32
-	help
-	  Say Y here for support for streaming mode with WM97xx touchscreens
-	  on Atmel AT91 or AVR32 systems with an AC97C module.
-
-	  Be aware that this will use channel B in the controller for
-	  streaming data, this must not conflict with other AC97C drivers.
-
-	  If unsure, say N.
-
-	  To compile this driver as a module, choose M here: the module will
-	  be called atmel-wm97xx.
-
 config TOUCHSCREEN_WM97XX_MAINSTONE
 	tristate "WM97xx Mainstone/Palm accelerated touch"
 	depends on TOUCHSCREEN_WM97XX && ARCH_PXA
@@ -945,6 +856,17 @@ config TOUCHSCREEN_WM97XX_ZYLONITE
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called zylonite-wm97xx.
+
+config SECURE_TOUCH_SYNAPTICS_DSX
+	bool "Secure Touch"
+	depends on TOUCHSCREEN_SYNAPTICS_DSX_I2C
+	help
+	  Say Y here to enable Secure Touch in supported driver.
+
+	  If unsure, say N.
+
+	  To compile the supported driver with Secure Touch enabled,
+	  choose M here.
 
 config TOUCHSCREEN_USB_COMPOSITE
 	tristate "USB Touchscreen Driver"
@@ -973,6 +895,16 @@ config TOUCHSCREEN_USB_COMPOSITE
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called usbtouchscreen.
+
+config TOUCHSCREEN_MXS_LRADC
+	tristate "Freescale i.MX23/i.MX28 LRADC touchscreen"
+	depends on MFD_MXS_LRADC
+	help
+	  Say Y here if you have a touchscreen connected to the low-resolution
+	  analog-to-digital converter (LRADC) on an i.MX23 or i.MX28 processor.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called mxs-lradc-ts.
 
 config TOUCHSCREEN_MX25
 	tristate "Freescale i.MX25 touchscreen input driver"
@@ -1082,7 +1014,7 @@ config TOUCHSCREEN_USB_NEXIO
 
 config TOUCHSCREEN_USB_EASYTOUCH
 	default y
-	bool "EasyTouch USB Touch controller device support" if EMBEDDED
+	bool "EasyTouch USB Touch controller device support" if EXPERT
 	depends on TOUCHSCREEN_USB_COMPOSITE
 	help
 	  Say Y here if you have an EasyTouch USB Touch controller.
@@ -1168,6 +1100,16 @@ config TOUCHSCREEN_TSC2007
 	  To compile this driver as a module, choose M here: the
 	  module will be called tsc2007.
 
+config TOUCHSCREEN_TSC2007_IIO
+	bool "IIO interface for external ADC input and temperature"
+	depends on TOUCHSCREEN_TSC2007
+	depends on IIO=y || IIO=TOUCHSCREEN_TSC2007
+	help
+	  Saying Y here adds an iio interface to the tsc2007 which
+	  provides values for the AUX input (used for e.g. battery
+	  or ambient light monitoring), temperature and raw input
+	  values.
+
 config TOUCHSCREEN_W90X900
 	tristate "W90P910 touchscreen driver"
 	depends on ARCH_W90X900
@@ -1236,6 +1178,17 @@ config TOUCHSCREEN_ST1232
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called st1232_ts.
+
+config TOUCHSCREEN_STMFTS
+	tristate "STMicroelectronics STMFTS touchscreen"
+	depends on I2C
+	depends on LEDS_CLASS
+	help
+	  Say Y here if you want support for STMicroelectronics
+	  STMFTS touchscreen.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called stmfts.
 
 config TOUCHSCREEN_STMPE
 	tristate "STMicroelectronics STMPE touchscreens"
@@ -1310,6 +1263,17 @@ config TOUCHSCREEN_TPS6507X
 	  To compile this driver as a module, choose M here: the
 	  module will be called tps6507x_ts.
 
+config TOUCHSCREEN_ZET6223
+	tristate "Zeitec ZET6223 touchscreen driver"
+	depends on I2C
+	help
+	  Say Y here if you have a touchscreen using Zeitec ZET6223
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called zet6223.
+
 config TOUCHSCREEN_ZFORCE
 	tristate "Neonode zForce infrared touchscreens"
 	depends on I2C
@@ -1336,24 +1300,6 @@ config TOUCHSCREEN_COLIBRI_VF50
 	  To compile this driver as a module, choose M here: the
 	  module will be called colibri_vf50_ts.
 
-config TOUCHSCREEN_FT5X06_PSENSOR
-       tristate "FocalTech proximity feature support"
-       depends on TOUCHSCREEN_FT5X06 && SENSORS
-       help
-         Say Y here if you want to support ft5x06's proximity
-         feature.
-
-         If unsure, say N.
-
-config TOUCHSCREEN_FT5X06_GESTURE
-       tristate "FocalTech gesture feature support"
-       depends on TOUCHSCREEN_FT5X06
-       help
-         Say Y here if you want to support ft5x06's gesture
-         feature.
-
-         If unsure, say N.
-
 config TOUCHSCREEN_ROHM_BU21023
 	tristate "ROHM BU21023/24 Dual touch support resistive touchscreens"
 	depends on I2C
@@ -1365,136 +1311,49 @@ config TOUCHSCREEN_ROHM_BU21023
 	  To compile this driver as a module, choose M here: the
 	  module will be called bu21023_ts.
 
-config TOUCHSCREEN_SYNAPTICS_DSX
-        bool "Synaptics Touchscreen Driver"
-        depends on I2C
-        help
-          Say Y here if you have a Synaptics Touchscreen.
+config TOUCHSCREEN_ST
+	tristate "STMicroelectronics Touchscreen Driver"
+	depends on I2C
+	default y
+	help
+	  Say Y here if you have a STMicroelectronics Touchscreen.
 
-          If unsure, say N.
+	  If unsure, say N.
+	  To compile this driver as a module, choose M here: the
+	  module will be called st.
+
+source "drivers/input/touchscreen/st/Kconfig"
+
+config TOUCHSCREEN_SYNAPTICS_DSX
+	bool "Synaptics DSX Touchscreen Driver"
+	depends on I2C
+	default y
+	help
+	  Say Y here if you have a Synaptics Touchscreen.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synaptics_dsx.
 
 source "drivers/input/touchscreen/synaptics_dsx/Kconfig"
+
+config TOUCHSCREEN_SYNAPTICS_TCM
+	bool "Synaptics TCM Touchscreen Driver"
+	depends on I2C
+	default y
+	help
+	  Say Y here if you have a Synaptics Touchscreen.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synaptics_tcm.
+
+source "drivers/input/touchscreen/synaptics_tcm/Kconfig"
+
 source "drivers/input/touchscreen/focaltech_touch/Kconfig"
 
-config TOUCHSCREEN_FT5X06
-       tristate "FocalTech touchscreens"
-       depends on I2C
-       help
-         Say Y here if you have a ft5X06 touchscreen.
-	 Ft5x06 controllers are multi touch controllers which can
-	 report 5 touches at a time.
-
-         If unsure, say N.
-
-         To compile this driver as a module, choose M here: the
-         module will be called ft5x06_ts.
-
-config TOUCHSCREEN_GEN_VKEYS
-	tristate "Touchscreen Virtual Keys Driver"
-	help
-         Say Y here if you want to generate a sysfs entry for virtual
-	 keys on Android.
-
-	 If unsure, say N.
-
-	 To compile this driver as a module, choose M here: the
-	 module will be called gen_vkeys.
-
-config FT_SECURE_TOUCH
-	bool "Secure Touch support for Focaltech Touchscreen"
-	depends on TOUCHSCREEN_FT5X06
-	help
-	  Say Y here
-	  -Focaltech touch driver is connected
-	  -To enable secure touch for Focaltech touch driver
-
-	  If unsure, say N.
-
-config TOUCHSCREEN_GT9XX_v28
-	bool "Goodix touchpanel GT9xx_v28 series"
-	depends on I2C
-	help
-	  Say Y here if you have a Goodix GT9xx_v28 touchscreen.
-	  Gt9xx controllers are multi touch controllers which can
-	  report 5 touches at a time.
-
-          If unsure, say N.
-
-source "drivers/input/touchscreen/gt9xx_v2.8/Kconfig"
-
-config TOUCHSCREEN_HIMAX_CHIPSET
-	bool "Himax touchpanel CHIPSET"
-	depends on I2C
-	help
-	  Say Y here if you have a Himax CHIPSET touchscreen.
-	  HIMAX controllers are multi touch controllers which can
-	  report 10 touches at a time.
-
-          If unsure, say N.
-
-source "drivers/input/touchscreen/hxchipset/Kconfig"
-
-config TOUCHSCREEN_EKTF3XXX_CHIPSET
-	bool "Elan EKTF3XXX touchpanel CHIPSET"
-	depends on I2C
-	help
-	  Say Y here if you have a Elan CHIPSET touchscreen.
-	  ELAN controllers are multi touch controllers which can
-	  report 10 touches at a time.
-
-		  If unusre, say N.
-
-menuconfig TOUCHSCREEN_TID_SUPPORT
-	bool "touch-info support"
-	help
-	  Say Y here if you want to use touch-info interface.
-config TOUCHSCREEN_RAYDIUM_CHIPSET
-	bool "Raydium WT030 touchpanel CHIPSET"
-	depends on I2C
-	help
-	  Say Y here if you have a Raydium WT030 CHIPSET touchscreen.
-
-	  If unsure, say N.
-
-
-config TOUCHSCREEN_TID_PROC_SUPPORT
-	bool "touch proc fs support"
-	depends on TOUCHSCREEN_TID_SUPPORT
-	help
-	  Say Y here if you want to use touch proc
-	  interface like open-short test.
-
-config TOUCHSCREEN_TID_OPENSHORT_TEST
-	bool "open-short test"
-	select TOUCHSCREEN_TID_PROC_SUPPORT
-	depends on TOUCHSCREEN_TID_SUPPORT
-	help
-	  Say Y here if you want to use touch proc
-	  interface of open-short test.
-
-config TOUCHSCREEN_TID_OPENSHORT_TEST_STORE_RESULT
-	bool "write the result of open-short test to file"
-	select TOUCHSCREEN_TID_OPENSHORT_TEST
-	depends on TOUCHSCREEN_TID_SUPPORT
-	help
-	  Say Y here if you want to write the result
-	  of open-short test to file.
-
-config TOUCHSCREEN_TID_LOCKDOWNINFO_SUPPORT
-	bool "lockdown-info support"
-	default TOUCHSCREEN_TID_SUPPORT
-	depends on TOUCHSCREEN_TID_SUPPORT
-	help
-	  Say Y here if you want to use touch proc
-	  interface of lockdown info.
-
-config TOUCHSCREEN_TID_GESTURE_SUPPORT
-	bool "gesture support"
-	select TOUCHSCREEN_TID_PROC_SUPPORT
-	depends on TOUCHSCREEN_TID_SUPPORT
-	help
-	  Say Y here if you want to support gesture.
-	  
-	  
+source "drivers/input/touchscreen/nt36xxx/Kconfig"
 
 endif

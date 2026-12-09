@@ -1,4 +1,6 @@
-/* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -8,7 +10,6 @@
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- *
  */
 #include <linux/slab.h>
 #include "msm_vidc_internal.h"
@@ -386,7 +387,6 @@ static struct msm_vidc_ctrl msm_venc_ctrls[] = {
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_2_0) |
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_3_0) |
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_4_0) |
-		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_4_5) |
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_5_0) |
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_6_0) |
 		(1 << V4L2_MPEG_VIDC_VIDEO_H263_LEVEL_7_0)
@@ -716,14 +716,14 @@ static struct msm_vidc_ctrl msm_venc_ctrls[] = {
 		.name = "Intra Refresh Mode",
 		.type = V4L2_CTRL_TYPE_MENU,
 		.minimum = V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_NONE,
-		.maximum = V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOM,
+		.maximum = V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOMMODE,
 		.default_value = V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_NONE,
 		.menu_skip_mask = ~(
 		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_NONE) |
 		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_CYCLIC) |
 		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_ADAPTIVE) |
 		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_CYCLIC_ADAPTIVE) |
-		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOM)
+		(1 << V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOMMODE)
 		),
 		.qmenu = intra_refresh_modes,
 	},
@@ -824,14 +824,14 @@ static struct msm_vidc_ctrl msm_venc_ctrls[] = {
 		.name = "Extradata Type",
 		.type = V4L2_CTRL_TYPE_MENU,
 		.minimum = V4L2_MPEG_VIDC_EXTRADATA_NONE,
-		.maximum = V4L2_MPEG_VIDC_EXTRADATA_ENC_FRAME_QP,
+		.maximum = V4L2_MPEG_VIDC_EXTRADATA_YUV_STATS,
 		.default_value = V4L2_MPEG_VIDC_EXTRADATA_NONE,
 		.menu_skip_mask = ~(
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_NONE) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_MB_QUANTIZATION) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_INTERLACE_VIDEO) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_VC1_FRAMEDISP) |
-			(1 << V4L2_MPEG_VIDC_EXTRADATA_VC1_SEQDISP) |
+			(1ULL << V4L2_MPEG_VIDC_EXTRADATA_VC1_SEQDISP) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_TIMESTAMP) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_S3D_FRAME_PACKING) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_FRAME_RATE) |
@@ -845,7 +845,7 @@ static struct msm_vidc_ctrl msm_venc_ctrls[] = {
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_ASPECT_RATIO) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_LTR) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_METADATA_MBI) |
-			(1 << V4L2_MPEG_VIDC_EXTRADATA_YUV_STATS)|
+			(1ULL << V4L2_MPEG_VIDC_EXTRADATA_YUV_STATS)|
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_ROI_QP) |
 			(1 << V4L2_MPEG_VIDC_EXTRADATA_PQ_INFO) |
 			(1ULL << V4L2_MPEG_VIDC_EXTRADATA_ENC_FRAME_QP)
@@ -1426,7 +1426,24 @@ static struct msm_vidc_ctrl msm_venc_ctrls[] = {
 		.qmenu = iframe_sizes,
 	},
 };
-
+struct msm_vidc_format_constraint enc_pix_format_constraints[] = {
+	{
+		.fourcc = V4L2_PIX_FMT_NV12,
+		.num_planes = 2,
+		.y_max_stride = 128,
+		.y_buffer_alignment = 32,
+		.uv_max_stride = 128,
+		.uv_buffer_alignment = 16,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_NV21,
+		.num_planes = 2,
+		.y_max_stride = 128,
+		.y_buffer_alignment = 32,
+		.uv_max_stride = 128,
+		.uv_buffer_alignment = 16,
+	},
+};
 #define NUM_CTRLS ARRAY_SIZE(msm_venc_ctrls)
 
 static u32 get_frame_size_nv12(int plane, u32 height, u32 width)
@@ -1697,8 +1714,8 @@ static int msm_venc_queue_setup(struct vb2_queue *q,
 		*num_planes = 1;
 
 		*num_buffers = inst->buff_req.buffer[0].buffer_count_actual =
-			max(*num_buffers, inst->buff_req.buffer[0].
-				buffer_count_min);
+			max(*num_buffers,
+				 inst->buff_req.buffer[0].buffer_count_min);
 
 		temp = *num_buffers;
 
@@ -2287,7 +2304,7 @@ static inline int venc_v4l2_to_hal(int id, int value)
 			return HAL_INTRA_REFRESH_NONE;
 		case V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_CYCLIC:
 			return HAL_INTRA_REFRESH_CYCLIC;
-		case V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOM:
+		case V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_RANDOMMODE:
 			return HAL_INTRA_REFRESH_RANDOM;
 		case V4L2_CID_MPEG_VIDC_VIDEO_INTRA_REFRESH_ADAPTIVE:
 			return HAL_INTRA_REFRESH_ADAPTIVE;
@@ -3301,10 +3318,10 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 
 		switch (ctrl->val) {
 		case V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE:
-			enable.enable = 0;
+			enable.enable = false;
 			break;
 		case V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_I_FRAME:
-			enable.enable = 1;
+			enable.enable = true;
 			break;
 		case V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME:
 		default:
@@ -3360,10 +3377,10 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 
 		switch (ctrl->val) {
 		case V4L2_MPEG_VIDC_VIDEO_AU_DELIMITER_DISABLED:
-			enable.enable = 0;
+			enable.enable = false;
 			break;
 		case V4L2_MPEG_VIDC_VIDEO_AU_DELIMITER_ENABLED:
-			enable.enable = 1;
+			enable.enable = true;
 			break;
 		default:
 			rc = -ENOTSUPP;
@@ -3429,11 +3446,11 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		property_id = HAL_CONFIG_VPE_DEINTERLACE;
 		switch (ctrl->val) {
 		case V4L2_CID_MPEG_VIDC_VIDEO_DEINTERLACE_ENABLED:
-			enable.enable = 1;
+			enable.enable = true;
 			break;
 		case V4L2_CID_MPEG_VIDC_VIDEO_DEINTERLACE_DISABLED:
 		default:
-			enable.enable = 0;
+			enable.enable = false;
 			break;
 		}
 		pdata = &enable;
@@ -3641,18 +3658,11 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		}
 		break;
 	case V4L2_CID_MPEG_VIDC_VIDEO_OPERATING_RATE:
-		if ((ctrl->val >> 16) < inst->capability.frame_rate.min ||
-			 (ctrl->val >> 16) > inst->capability.frame_rate.max) {
-			dprintk(VIDC_ERR, "Invalid operating rate %u\n",
-				(ctrl->val >> 16));
-			rc = -ENOTSUPP;
-		} else {
-			dprintk(VIDC_DBG,
-				"inst(%pK) operating rate changed from %d to %d\n",
-				inst, inst->prop.operating_rate >> 16,
-					ctrl->val >> 16);
-			inst->prop.operating_rate = ctrl->val;
-		}
+		dprintk(VIDC_DBG,
+			"inst(%pK) operating rate changed from %d to %d\n",
+			inst, inst->prop.operating_rate >> 16,
+				ctrl->val >> 16);
+		inst->prop.operating_rate = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDC_VIDEO_VENC_BITRATE_TYPE:
 	{
@@ -3738,9 +3748,9 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		property_id = HAL_PARAM_VENC_LOW_LATENCY;
 		if (ctrl->val ==
 			V4L2_CID_MPEG_VIDC_VIDEO_LOWLATENCY_ENABLE)
-			enable.enable = 1;
+			enable.enable = true;
 		else
-			enable.enable = 0;
+			enable.enable = false;
 		pdata = &enable;
 		break;
 	}
@@ -3748,10 +3758,10 @@ static int try_set_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		property_id = HAL_PARAM_VENC_H264_TRANSFORM_8x8;
 		switch (ctrl->val) {
 		case V4L2_MPEG_VIDC_VIDEO_H264_TRANSFORM_8x8_ENABLE:
-			enable.enable = 1;
+			enable.enable = true;
 			break;
 		case V4L2_MPEG_VIDC_VIDEO_H264_TRANSFORM_8x8_DISABLE:
-			enable.enable = 0;
+			enable.enable = false;
 			break;
 		default:
 			dprintk(VIDC_ERR,
@@ -4125,7 +4135,7 @@ int msm_venc_querycap(struct msm_vidc_inst *inst, struct v4l2_capability *cap)
 	strlcpy(cap->driver, MSM_VIDC_DRV_NAME, sizeof(cap->driver));
 	strlcpy(cap->card, MSM_VENC_DVC_NAME, sizeof(cap->card));
 	cap->bus_info[0] = 0;
-	cap->version = MSM_VIDC_VERSION;
+	//cap->version = MSM_VIDC_VERSION;
 	cap->capabilities = V4L2_CAP_VIDEO_CAPTURE_MPLANE |
 						V4L2_CAP_VIDEO_OUTPUT_MPLANE |
 						V4L2_CAP_STREAMING;
@@ -4195,6 +4205,7 @@ int msm_venc_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	int rc = 0;
 	int i;
 	struct hfi_device *hdev;
+	struct msm_vidc_format_constraint *fmt_constraint;
 
 	if (!inst || !f) {
 		dprintk(VIDC_ERR,
@@ -4281,7 +4292,29 @@ int msm_venc_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 		msm_venc_update_plane_count(inst, OUTPUT_PORT);
 		fmt->num_planes = inst->fmts[OUTPUT_PORT].num_planes;
 
-		msm_comm_set_color_format(inst, HAL_BUFFER_INPUT, fmt->fourcc);
+		rc = msm_comm_set_color_format(inst, HAL_BUFFER_INPUT,
+						fmt->fourcc);
+		if (rc) {
+			dprintk(VIDC_ERR, "%s: set color format (%#x) failed\n",
+				__func__, fmt->fourcc);
+			return rc;
+		}
+
+		fmt_constraint = msm_comm_get_pixel_fmt_constraints(
+					enc_pix_format_constraints,
+					ARRAY_SIZE(enc_pix_format_constraints),
+					fmt->fourcc);
+		if (fmt_constraint) {
+			rc = msm_comm_set_color_format_constraints(inst,
+				msm_comm_get_hal_output_buffer(inst),
+				fmt_constraint);
+			if (rc) {
+				dprintk(VIDC_ERR,
+					"%s: Set constraints for color format %#x failed\n",
+					__func__, fmt->fourcc);
+				return rc;
+			}
+		}
 	} else {
 		dprintk(VIDC_ERR, "%s - Unsupported buf type: %d\n",
 			__func__, f->type);

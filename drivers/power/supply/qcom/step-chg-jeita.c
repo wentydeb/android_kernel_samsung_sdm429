@@ -1,14 +1,8 @@
-/* Copyright (c) 2017-2018 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2017-2019, 2021 The Linux Foundation. All rights reserved.
  */
+
 #define pr_fmt(fmt) "QCOM-STEPCHG: %s: " fmt, __func__
 
 #include <linux/delay.h>
@@ -20,9 +14,9 @@
 #include <linux/pmic-voter.h>
 #include "step-chg-jeita.h"
 
-#define MAX_STEP_CHG_ENTRIES	8
 #define STEP_CHG_VOTER		"STEP_CHG_VOTER"
 #define JEITA_VOTER		"JEITA_VOTER"
+#define JEITA_FCC_SCALE_VOTER	"JEITA_FCC_SCALE_VOTER"
 
 #define is_between(left, right, value) \
 		(((left) >= (right) && (left) >= (value) \
@@ -30,31 +24,19 @@
 		|| ((left) <= (right) && (left) <= (value) \
 			&& (value) <= (right)))
 
-struct range_data {
-	u32 low_threshold;
-	u32 high_threshold;
-	u32 value;
-};
-
 struct step_chg_cfg {
-	u32			psy_prop;
-	char			*prop_name;
-	int			hysteresis;
-	struct range_data	fcc_cfg[MAX_STEP_CHG_ENTRIES];
+	struct step_chg_jeita_param	param;
+	struct range_data		fcc_cfg[MAX_STEP_CHG_ENTRIES];
 };
 
 struct jeita_fcc_cfg {
-	u32			psy_prop;
-	char			*prop_name;
-	int			hysteresis;
-	struct range_data	fcc_cfg[MAX_STEP_CHG_ENTRIES];
+	struct step_chg_jeita_param	param;
+	struct range_data		fcc_cfg[MAX_STEP_CHG_ENTRIES];
 };
 
 struct jeita_fv_cfg {
-	u32			psy_prop;
-	char			*prop_name;
-	int			hysteresis;
-	struct range_data	fv_cfg[MAX_STEP_CHG_ENTRIES];
+	struct step_chg_jeita_param	param;
+	struct range_data		fv_cfg[MAX_STEP_CHG_ENTRIES];
 };
 
 struct step_chg_info {
@@ -63,15 +45,24 @@ struct step_chg_info {
 	ktime_t			jeita_last_update_time;
 	bool			step_chg_enable;
 	bool			sw_jeita_enable;
+	bool			jeita_arb_en;
 	bool			config_is_read;
 	bool			step_chg_cfg_valid;
 	bool			sw_jeita_cfg_valid;
 	bool			soc_based_step_chg;
+	bool			ocv_based_step_chg;
+	bool			vbat_avg_based_step_chg;
 	bool			batt_missing;
+	bool			taper_fcc;
+	bool			jeita_fcc_scaling;
 	int			jeita_fcc_index;
 	int			jeita_fv_index;
 	int			step_index;
 	int			get_config_retry_count;
+	int			jeita_last_update_temp;
+	int			jeita_fcc_scaling_temp_threshold[2];
+	long			jeita_max_fcc_ua;
+	long			jeita_fcc_step_size;
 
 	struct step_chg_cfg	*step_chg_config;
 	struct jeita_fcc_cfg	*jeita_fcc_config;
@@ -83,8 +74,8 @@ struct step_chg_info {
 	struct wakeup_source	*step_chg_ws;
 	struct power_supply	*batt_psy;
 	struct power_supply	*bms_psy;
-	struct power_supply	*main_psy;
 	struct power_supply	*usb_psy;
+	struct power_supply	*dc_psy;
 	struct delayed_work	status_change_work;
 	struct delayed_work	get_config_work;
 	struct notifier_block	nb;
@@ -132,11 +123,49 @@ static bool is_usb_available(struct step_chg_info *chip)
 	return true;
 }
 
-static int read_range_data_from_node(struct device_node *node,
+static bool is_input_present(struct step_chg_info *chip)
+{
+	int rc = 0, input_present = 0;
+	union power_supply_propval pval = {0, };
+
+	if (!chip->usb_psy)
+		chip->usb_psy = power_supply_get_by_name("usb");
+	if (chip->usb_psy) {
+		rc = power_supply_get_property(chip->usb_psy,
+				POWER_SUPPLY_PROP_PRESENT, &pval);
+		if (rc < 0)
+			pr_err("Couldn't read USB Present status, rc=%d\n", rc);
+		else
+			input_present |= pval.intval;
+	}
+
+	if (!chip->dc_psy)
+		chip->dc_psy = power_supply_get_by_name("dc");
+	if (chip->dc_psy) {
+		rc = power_supply_get_property(chip->dc_psy,
+				POWER_SUPPLY_PROP_PRESENT, &pval);
+		if (rc < 0)
+			pr_err("Couldn't read DC Present status, rc=%d\n", rc);
+		else
+			input_present |= pval.intval;
+	}
+
+	if (input_present)
+		return true;
+
+	return false;
+}
+
+int read_range_data_from_node(struct device_node *node,
 		const char *prop_str, struct range_data *ranges,
-		u32 max_threshold, u32 max_value)
+		int max_threshold, u32 max_value)
 {
 	int rc = 0, i, length, per_tuple_length, tuples;
+
+	if (!node || !prop_str || !ranges) {
+		pr_err("Invalid parameters passed\n");
+		return -EINVAL;
+	}
 
 	rc = of_property_count_elems_of_size(node, prop_str, sizeof(u32));
 	if (rc < 0) {
@@ -162,7 +191,7 @@ static int read_range_data_from_node(struct device_node *node,
 	rc = of_property_read_u32_array(node, prop_str,
 			(u32 *)ranges, length);
 	if (rc) {
-		pr_err("Read %s failed, rc=%d", prop_str, rc);
+		pr_err("Read %s failed, rc=%d\n", prop_str, rc);
 		return rc;
 	}
 
@@ -198,6 +227,7 @@ clean:
 	memset(ranges, 0, tuples * sizeof(struct range_data));
 	return rc;
 }
+EXPORT_SYMBOL(read_range_data_from_node);
 
 static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 {
@@ -205,7 +235,8 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 	u32 max_fv_uv, max_fcc_ma;
 	const char *batt_type_str;
 	const __be32 *handle;
-	int batt_id_ohms, rc;
+	int batt_id_ohms, rc, hysteresis[2] = {0};
+	u32 jeita_scaling_min_fcc_ua = 0;
 	union power_supply_propval prop = {0, };
 
 	handle = of_get_property(chip->dev->of_node,
@@ -264,13 +295,41 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 		pr_err("max-fastchg-current-ma reading failed, rc=%d\n", rc);
 		return rc;
 	}
+	chip->jeita_max_fcc_ua = max_fcc_ma * 1000;
+
+	chip->taper_fcc = of_property_read_bool(profile_node, "qcom,taper-fcc");
 
 	chip->soc_based_step_chg =
 		of_property_read_bool(profile_node, "qcom,soc-based-step-chg");
 	if (chip->soc_based_step_chg) {
-		chip->step_chg_config->psy_prop = POWER_SUPPLY_PROP_CAPACITY,
-		chip->step_chg_config->prop_name = "SOC";
-		chip->step_chg_config->hysteresis = 0;
+		chip->step_chg_config->param.psy_prop =
+				POWER_SUPPLY_PROP_CAPACITY;
+		chip->step_chg_config->param.prop_name = "SOC";
+		chip->step_chg_config->param.rise_hys = 0;
+		chip->step_chg_config->param.fall_hys = 0;
+	}
+
+	chip->ocv_based_step_chg =
+		of_property_read_bool(profile_node, "qcom,ocv-based-step-chg");
+	if (chip->ocv_based_step_chg) {
+		chip->step_chg_config->param.psy_prop =
+				POWER_SUPPLY_PROP_VOLTAGE_OCV;
+		chip->step_chg_config->param.prop_name = "OCV";
+		chip->step_chg_config->param.rise_hys = 0;
+		chip->step_chg_config->param.fall_hys = 0;
+		chip->step_chg_config->param.use_bms = true;
+	}
+
+	chip->vbat_avg_based_step_chg =
+				of_property_read_bool(profile_node,
+				"qcom,vbat-avg-based-step-chg");
+	if (chip->vbat_avg_based_step_chg) {
+		chip->step_chg_config->param.psy_prop =
+				POWER_SUPPLY_PROP_VOLTAGE_AVG;
+		chip->step_chg_config->param.prop_name = "VBAT_AVG";
+		chip->step_chg_config->param.rise_hys = 0;
+		chip->step_chg_config->param.fall_hys = 0;
+		chip->step_chg_config->param.use_bms = true;
 	}
 
 	chip->step_chg_cfg_valid = true;
@@ -296,6 +355,15 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 		chip->sw_jeita_cfg_valid = false;
 	}
 
+	rc = of_property_read_u32_array(profile_node,
+			"qcom,step-jeita-hysteresis", hysteresis, 2);
+	if (!rc) {
+		chip->jeita_fcc_config->param.rise_hys = hysteresis[0];
+		chip->jeita_fcc_config->param.fall_hys = hysteresis[1];
+		pr_debug("jeita-fcc-hys: rise_hys=%u, fall_hys=%u\n",
+			hysteresis[0], hysteresis[1]);
+	}
+
 	rc = read_range_data_from_node(profile_node,
 			"qcom,jeita-fv-ranges",
 			chip->jeita_fv_config->fv_cfg,
@@ -304,6 +372,48 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 		pr_debug("Read qcom,jeita-fv-ranges failed from battery profile, rc=%d\n",
 					rc);
 		chip->sw_jeita_cfg_valid = false;
+	}
+
+	if (of_property_read_bool(profile_node, "qcom,jeita-fcc-scaling")) {
+
+		rc = of_property_read_u32_array(profile_node,
+				"qcom,jeita-fcc-scaling-temp-threshold",
+				chip->jeita_fcc_scaling_temp_threshold, 2);
+		if (rc < 0)
+			pr_debug("Read jeita-fcc-scaling-temp-threshold from battery profile, rc=%d\n",
+				rc);
+
+		rc = of_property_read_u32(profile_node,
+			"qcom,jeita-scaling-min-fcc-ua",
+			&jeita_scaling_min_fcc_ua);
+		if (rc < 0)
+			pr_debug("Read jeita-scaling-min-fcc-ua from battery profile, rc=%d\n",
+				rc);
+
+		if ((jeita_scaling_min_fcc_ua &&
+			(jeita_scaling_min_fcc_ua < chip->jeita_max_fcc_ua)) &&
+			(chip->jeita_fcc_scaling_temp_threshold[0] <
+			chip->jeita_fcc_scaling_temp_threshold[1])) {
+			/*
+			 * Calculate jeita-fcc-step-size =
+			 *	(difference-in-fcc) / ( difference-in-temp)
+			 */
+			chip->jeita_fcc_step_size = div_s64(
+			(chip->jeita_max_fcc_ua - jeita_scaling_min_fcc_ua),
+			(chip->jeita_fcc_scaling_temp_threshold[1] -
+				chip->jeita_fcc_scaling_temp_threshold[0]));
+
+			if (chip->jeita_fcc_step_size > 0)
+				chip->jeita_fcc_scaling = true;
+		}
+
+		pr_debug("jeita-fcc-scaling: enabled = %d, jeita-fcc-scaling-temp-threshold = [%d, %d], jeita-scaling-min-fcc-ua = %ld, jeita-scaling-max_fcc_ua = %ld,jeita-fcc-step-size = %ld\n",
+			chip->jeita_fcc_scaling,
+			chip->jeita_fcc_scaling_temp_threshold[0],
+			chip->jeita_fcc_scaling_temp_threshold[1],
+			jeita_scaling_min_fcc_ua, chip->jeita_max_fcc_ua,
+			chip->jeita_fcc_step_size
+			);
 	}
 
 	return rc;
@@ -355,9 +465,8 @@ reschedule:
 
 }
 
-static int get_val(struct range_data *range, int hysteresis, int current_index,
-		int threshold,
-		int *new_index, int *val)
+static int get_val(struct range_data *range, int rise_hys, int fall_hys,
+		int current_index, int threshold, int *new_index, int *val)
 {
 	int i;
 
@@ -415,7 +524,8 @@ static int get_val(struct range_data *range, int hysteresis, int current_index,
 	 * of our current index.
 	 */
 	if (*new_index == current_index + 1) {
-		if (threshold < range[*new_index].low_threshold + hysteresis) {
+		if (threshold <
+			(range[*new_index].low_threshold + rise_hys)) {
 			/*
 			 * Stay in the current index, threshold is not higher
 			 * by hysteresis amount
@@ -424,7 +534,8 @@ static int get_val(struct range_data *range, int hysteresis, int current_index,
 			*val = range[current_index].value;
 		}
 	} else if (*new_index == current_index - 1) {
-		if (threshold > range[*new_index].high_threshold - hysteresis) {
+		if (threshold >
+			range[*new_index].high_threshold - fall_hys) {
 			/*
 			 * stay in the current index, threshold is not lower
 			 * by hysteresis amount
@@ -436,20 +547,64 @@ static int get_val(struct range_data *range, int hysteresis, int current_index,
 	return 0;
 }
 
+#define TAPERED_STEP_CHG_FCC_REDUCTION_STEP_MA		50000 /* 50 mA */
+static void taper_fcc_step_chg(struct step_chg_info *chip, int index,
+					int current_voltage)
+{
+	u32 current_fcc, target_fcc;
+
+	if (index < 0) {
+		pr_err("Invalid STEP CHG index\n");
+		return;
+	}
+
+	current_fcc = get_effective_result(chip->fcc_votable);
+	target_fcc = chip->step_chg_config->fcc_cfg[index].value;
+
+	if (index == 0) {
+		vote(chip->fcc_votable, STEP_CHG_VOTER, true, target_fcc);
+	} else if (current_voltage >
+		(chip->step_chg_config->fcc_cfg[index - 1].high_threshold +
+		chip->step_chg_config->param.rise_hys)) {
+		/*
+		 * Ramp down FCC in pre-configured steps till the current index
+		 * FCC configuration is reached, whenever the step charging
+		 * control parameter exceeds the high threshold of previous
+		 * step charging index configuration.
+		 */
+		vote(chip->fcc_votable, STEP_CHG_VOTER, true, max(target_fcc,
+			current_fcc - TAPERED_STEP_CHG_FCC_REDUCTION_STEP_MA));
+	} else if ((current_fcc >
+		chip->step_chg_config->fcc_cfg[index - 1].value) &&
+		(current_voltage >
+		chip->step_chg_config->fcc_cfg[index - 1].low_threshold +
+		chip->step_chg_config->param.fall_hys)) {
+		/*
+		 * In case the step charging index switch to the next higher
+		 * index without FCCs saturation for the previous index, ramp
+		 * down FCC till previous index FCC configuration is reached.
+		 */
+		vote(chip->fcc_votable, STEP_CHG_VOTER, true,
+			max(chip->step_chg_config->fcc_cfg[index - 1].value,
+			current_fcc - TAPERED_STEP_CHG_FCC_REDUCTION_STEP_MA));
+	}
+}
+
 static int handle_step_chg_config(struct step_chg_info *chip)
 {
 	union power_supply_propval pval = {0, };
-	int rc = 0, fcc_ua = 0;
+	int rc = 0, fcc_ua = 0, current_index;
 	u64 elapsed_us;
 
 	elapsed_us = ktime_us_delta(ktime_get(), chip->step_last_update_time);
+	/* skip processing, event too early */
 	if (elapsed_us < STEP_CHG_HYSTERISIS_DELAY_US)
-		goto reschedule;
+		return 0;
 
 	rc = power_supply_get_property(chip->batt_psy,
 		POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED, &pval);
 	if (rc < 0)
-		chip->step_chg_enable = 0;
+		chip->step_chg_enable = false;
 	else
 		chip->step_chg_enable = pval.intval;
 
@@ -459,16 +614,23 @@ static int handle_step_chg_config(struct step_chg_info *chip)
 		goto update_time;
 	}
 
-	rc = power_supply_get_property(chip->batt_psy,
-			chip->step_chg_config->psy_prop, &pval);
+	if (chip->step_chg_config->param.use_bms)
+		rc = power_supply_get_property(chip->bms_psy,
+				chip->step_chg_config->param.psy_prop, &pval);
+	else
+		rc = power_supply_get_property(chip->batt_psy,
+				chip->step_chg_config->param.psy_prop, &pval);
+
 	if (rc < 0) {
 		pr_err("Couldn't read %s property rc=%d\n",
-			chip->step_chg_config->prop_name, rc);
+			chip->step_chg_config->param.prop_name, rc);
 		return rc;
 	}
 
+	current_index = chip->step_index;
 	rc = get_val(chip->step_chg_config->fcc_cfg,
-			chip->step_chg_config->hysteresis,
+			chip->step_chg_config->param.rise_hys,
+			chip->step_chg_config->param.fall_hys,
 			chip->step_index,
 			pval.intval,
 			&chip->step_index,
@@ -480,23 +642,104 @@ static int handle_step_chg_config(struct step_chg_info *chip)
 		goto update_time;
 	}
 
+	/* Do not drop step-chg index, if input supply is present */
+	if (is_input_present(chip)) {
+		if (chip->step_index < current_index)
+			chip->step_index = current_index;
+	} else {
+		chip->step_index = 0;
+	}
+
 	if (!chip->fcc_votable)
 		chip->fcc_votable = find_votable("FCC");
 	if (!chip->fcc_votable)
 		return -EINVAL;
 
-	vote(chip->fcc_votable, STEP_CHG_VOTER, true, fcc_ua);
+	if (chip->taper_fcc) {
+		taper_fcc_step_chg(chip, chip->step_index, pval.intval);
+	} else {
+		fcc_ua = chip->step_chg_config->fcc_cfg[chip->step_index].value;
+		vote(chip->fcc_votable, STEP_CHG_VOTER, true, fcc_ua);
+	}
 
-	pr_debug("%s = %d Step-FCC = %duA\n",
-		chip->step_chg_config->prop_name, pval.intval, fcc_ua);
+	pr_debug("%s = %d Step-FCC = %duA taper-fcc: %d\n",
+		chip->step_chg_config->param.prop_name, pval.intval,
+		get_client_vote(chip->fcc_votable, STEP_CHG_VOTER),
+		chip->taper_fcc);
 
 update_time:
 	chip->step_last_update_time = ktime_get();
 	return 0;
+}
 
-reschedule:
-	/* reschedule 1000uS after the remaining time */
-	return (STEP_CHG_HYSTERISIS_DELAY_US - elapsed_us + 1000);
+static void handle_jeita_fcc_scaling(struct step_chg_info *chip)
+{
+	union power_supply_propval pval = {0, };
+	int fcc_ua = 0, temp_diff = 0, rc;
+	bool first_time_entry;
+
+	if (chip->jeita_fcc_config->param.use_bms)
+		rc = power_supply_get_property(chip->bms_psy,
+				chip->jeita_fcc_config->param.psy_prop, &pval);
+	else
+		rc = power_supply_get_property(chip->batt_psy,
+				chip->jeita_fcc_config->param.psy_prop, &pval);
+
+	if (rc < 0) {
+		pr_err("Couldn't read %s property rc=%d\n",
+				chip->jeita_fcc_config->param.prop_name, rc);
+		return;
+	}
+
+	/* Skip mitigation if temp is not within min-max thresholds */
+	if (!is_between(chip->jeita_fcc_scaling_temp_threshold[0],
+		chip->jeita_fcc_scaling_temp_threshold[1], pval.intval)) {
+		pr_debug("jeita-fcc-scaling : Skip jeita scaling, temp out of range temp = %d\n",
+			pval.intval);
+		chip->jeita_last_update_temp = pval.intval;
+		vote(chip->fcc_votable, JEITA_FCC_SCALE_VOTER, false, 0);
+		return;
+	}
+
+	/*
+	 * We determine this is the first time entry to jeita-fcc-scaling if
+	 * jeita_last_update_temp is not within entry/exist thresholds.
+	 */
+	first_time_entry = !is_between(chip->jeita_fcc_scaling_temp_threshold[0]
+		, chip->jeita_fcc_scaling_temp_threshold[1],
+		chip->jeita_last_update_temp);
+
+	/*
+	 * VOTE on FCC only when temp is within hys or if this the very first
+	 * time we crossed the entry threshold.
+	 */
+	if (first_time_entry ||
+		((pval.intval > (chip->jeita_last_update_temp +
+			chip->jeita_fcc_config->param.rise_hys)) ||
+		(pval.intval < (chip->jeita_last_update_temp -
+			chip->jeita_fcc_config->param.fall_hys)))) {
+
+		/*
+		 * New FCC step is calculated as :
+		 *	fcc_ua = (max-fcc - ((current_temp - min-temp) *
+		 *			jeita-step-size))
+		 */
+		temp_diff = pval.intval -
+				chip->jeita_fcc_scaling_temp_threshold[0];
+		fcc_ua = div_s64((chip->jeita_max_fcc_ua -
+			(chip->jeita_fcc_step_size * temp_diff)), 100) * 100;
+
+		vote(chip->fcc_votable, JEITA_FCC_SCALE_VOTER, true, fcc_ua);
+		pr_debug("jeita-fcc-scaling: first_time_entry = %d, max_fcc_ua = %ld, voted_fcc_ua = %d, temp_diff = %d, prev_temp = %d, current_temp = %d\n",
+			first_time_entry, chip->jeita_max_fcc_ua, fcc_ua,
+			temp_diff, chip->jeita_last_update_temp, pval.intval);
+
+		chip->jeita_last_update_temp = pval.intval;
+	} else {
+		pr_debug("jeita-fcc-scaling: Skip jeita mitigation temp within first_time_entry = %d, hys temp = %d, last_updated_temp = %d\n",
+			first_time_entry, pval.intval,
+			chip->jeita_last_update_temp);
+	}
 }
 
 #define JEITA_SUSPEND_HYST_UV		50000
@@ -509,9 +752,13 @@ static int handle_jeita(struct step_chg_info *chip)
 	rc = power_supply_get_property(chip->batt_psy,
 		POWER_SUPPLY_PROP_SW_JEITA_ENABLED, &pval);
 	if (rc < 0)
-		chip->sw_jeita_enable = 0;
+		chip->sw_jeita_enable = false;
 	else
 		chip->sw_jeita_enable = pval.intval;
+
+	/* Handle jeita-fcc-scaling if enabled */
+	if (chip->jeita_fcc_scaling)
+		handle_jeita_fcc_scaling(chip);
 
 	if (!chip->sw_jeita_enable || !chip->sw_jeita_cfg_valid) {
 		if (chip->fcc_votable)
@@ -524,19 +771,26 @@ static int handle_jeita(struct step_chg_info *chip)
 	}
 
 	elapsed_us = ktime_us_delta(ktime_get(), chip->jeita_last_update_time);
+	/* skip processing, event too early */
 	if (elapsed_us < STEP_CHG_HYSTERISIS_DELAY_US)
-		goto reschedule;
+		return 0;
 
-	rc = power_supply_get_property(chip->batt_psy,
-			chip->jeita_fcc_config->psy_prop, &pval);
+	if (chip->jeita_fcc_config->param.use_bms)
+		rc = power_supply_get_property(chip->bms_psy,
+				chip->jeita_fcc_config->param.psy_prop, &pval);
+	else
+		rc = power_supply_get_property(chip->batt_psy,
+				chip->jeita_fcc_config->param.psy_prop, &pval);
+
 	if (rc < 0) {
 		pr_err("Couldn't read %s property rc=%d\n",
-				chip->jeita_fcc_config->prop_name, rc);
+				chip->jeita_fcc_config->param.prop_name, rc);
 		return rc;
 	}
 
 	rc = get_val(chip->jeita_fcc_config->fcc_cfg,
-			chip->jeita_fcc_config->hysteresis,
+			chip->jeita_fcc_config->param.rise_hys,
+			chip->jeita_fcc_config->param.fall_hys,
 			chip->jeita_fcc_index,
 			pval.intval,
 			&chip->jeita_fcc_index,
@@ -553,7 +807,8 @@ static int handle_jeita(struct step_chg_info *chip)
 	vote(chip->fcc_votable, JEITA_VOTER, fcc_ua ? true : false, fcc_ua);
 
 	rc = get_val(chip->jeita_fv_config->fv_cfg,
-			chip->jeita_fv_config->hysteresis,
+			chip->jeita_fv_config->param.rise_hys,
+			chip->jeita_fv_config->param.fall_hys,
 			chip->jeita_fv_index,
 			pval.intval,
 			&chip->jeita_fv_index,
@@ -586,11 +841,10 @@ static int handle_jeita(struct step_chg_info *chip)
 	 * Suspend USB input path if battery voltage is above
 	 * JEITA VFLOAT threshold.
 	 */
-	if (fv_uv > 0) {
+	if (chip->jeita_arb_en && fv_uv > 0) {
 		rc = power_supply_get_property(chip->batt_psy,
 				POWER_SUPPLY_PROP_VOLTAGE_NOW, &pval);
-		//Bug 600732,xushengjuan.wt,modify,20201118,recharged repeatedly during CV stage
-		if (!rc && (pval.intval > (fv_uv + JEITA_SUSPEND_HYST_UV)))
+		if (!rc && (pval.intval > fv_uv))
 			vote(chip->usb_icl_votable, JEITA_VOTER, true, 0);
 		else if (pval.intval < (fv_uv - JEITA_SUSPEND_HYST_UV))
 			vote(chip->usb_icl_votable, JEITA_VOTER, false, 0);
@@ -602,16 +856,7 @@ set_jeita_fv:
 update_time:
 	chip->jeita_last_update_time = ktime_get();
 
-	if (!chip->main_psy)
-		chip->main_psy = power_supply_get_by_name("main");
-	if (chip->main_psy)
-		power_supply_changed(chip->main_psy);
-
 	return 0;
-
-reschedule:
-	/* reschedule 1000uS after the remaining time */
-	return (STEP_CHG_HYSTERISIS_DELAY_US - elapsed_us + 1000);
 }
 
 static int handle_battery_insertion(struct step_chg_info *chip)
@@ -652,26 +897,19 @@ static void status_change_work(struct work_struct *work)
 	struct step_chg_info *chip = container_of(work,
 			struct step_chg_info, status_change_work.work);
 	int rc = 0;
-	int reschedule_us;
-	int reschedule_jeita_work_us = 0;
-	int reschedule_step_work_us = 0;
 	union power_supply_propval prop = {0, };
 
-	if (!is_batt_available(chip))
+	if (!is_batt_available(chip) || !is_bms_available(chip))
 		goto exit_work;
 
 	handle_battery_insertion(chip);
 
 	/* skip elapsed_us debounce for handling battery temperature */
 	rc = handle_jeita(chip);
-	if (rc > 0)
-		reschedule_jeita_work_us = rc;
-	else if (rc < 0)
+	if (rc < 0)
 		pr_err("Couldn't handle sw jeita rc = %d\n", rc);
 
 	rc = handle_step_chg_config(chip);
-	if (rc > 0)
-		reschedule_step_work_us = rc;
 	if (rc < 0)
 		pr_err("Couldn't handle step rc = %d\n", rc);
 
@@ -686,14 +924,6 @@ static void status_change_work(struct work_struct *work)
 						false, 0);
 		}
 	}
-
-	reschedule_us = min(reschedule_jeita_work_us, reschedule_step_work_us);
-	if (reschedule_us == 0)
-		goto exit_work;
-	else
-		schedule_delayed_work(&chip->status_change_work,
-				usecs_to_jiffies(reschedule_us));
-	return;
 
 exit_work:
 	__pm_relax(chip->step_chg_ws);
@@ -739,7 +969,7 @@ static int step_chg_register_notifier(struct step_chg_info *chip)
 }
 
 int qcom_step_chg_init(struct device *dev,
-		bool step_chg_enable, bool sw_jeita_enable)
+		bool step_chg_enable, bool sw_jeita_enable, bool jeita_arb_en)
 {
 	int rc;
 	struct step_chg_info *chip;
@@ -753,13 +983,14 @@ int qcom_step_chg_init(struct device *dev,
 	if (!chip)
 		return -ENOMEM;
 
-	chip->step_chg_ws = wakeup_source_register("qcom-step-chg");
+	chip->step_chg_ws = wakeup_source_register(dev, "qcom-step-chg");
 	if (!chip->step_chg_ws)
 		return -EINVAL;
 
 	chip->dev = dev;
 	chip->step_chg_enable = step_chg_enable;
 	chip->sw_jeita_enable = sw_jeita_enable;
+	chip->jeita_arb_en = jeita_arb_en;
 	chip->step_index = -EINVAL;
 	chip->jeita_fcc_index = -EINVAL;
 	chip->jeita_fv_index = -EINVAL;
@@ -769,9 +1000,10 @@ int qcom_step_chg_init(struct device *dev,
 	if (!chip->step_chg_config)
 		return -ENOMEM;
 
-	chip->step_chg_config->psy_prop = POWER_SUPPLY_PROP_VOLTAGE_NOW;
-	chip->step_chg_config->prop_name = "VBATT";
-	chip->step_chg_config->hysteresis = 100000;
+	chip->step_chg_config->param.psy_prop = POWER_SUPPLY_PROP_VOLTAGE_NOW;
+	chip->step_chg_config->param.prop_name = "VBATT";
+	chip->step_chg_config->param.rise_hys = 100000;
+	chip->step_chg_config->param.fall_hys = 100000;
 
 	chip->jeita_fcc_config = devm_kzalloc(dev,
 			sizeof(struct jeita_fcc_cfg), GFP_KERNEL);
@@ -780,12 +1012,14 @@ int qcom_step_chg_init(struct device *dev,
 	if (!chip->jeita_fcc_config || !chip->jeita_fv_config)
 		return -ENOMEM;
 
-	chip->jeita_fcc_config->psy_prop = POWER_SUPPLY_PROP_TEMP;
-	chip->jeita_fcc_config->prop_name = "BATT_TEMP";
-	chip->jeita_fcc_config->hysteresis = 10;
-	chip->jeita_fv_config->psy_prop = POWER_SUPPLY_PROP_TEMP;
-	chip->jeita_fv_config->prop_name = "BATT_TEMP";
-	chip->jeita_fv_config->hysteresis = 10;
+	chip->jeita_fcc_config->param.psy_prop = POWER_SUPPLY_PROP_TEMP;
+	chip->jeita_fcc_config->param.prop_name = "BATT_TEMP";
+	chip->jeita_fcc_config->param.rise_hys = 10;
+	chip->jeita_fcc_config->param.fall_hys = 10;
+	chip->jeita_fv_config->param.psy_prop = POWER_SUPPLY_PROP_TEMP;
+	chip->jeita_fv_config->param.prop_name = "BATT_TEMP";
+	chip->jeita_fv_config->param.rise_hys = 10;
+	chip->jeita_fv_config->param.fall_hys = 10;
 
 	INIT_DELAYED_WORK(&chip->status_change_work, status_change_work);
 	INIT_DELAYED_WORK(&chip->get_config_work, get_config_work);

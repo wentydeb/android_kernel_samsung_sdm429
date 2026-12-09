@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2011, 2013-2021, The Linux Foundation. All rights reserved.
  * Linux Foundation chooses to take subject only to the GPLv2 license terms,
@@ -14,15 +15,6 @@
  * drivers/usb/gadget/legacy/printer.c, which is
  * Copyright (C) 2003-2005 David Brownell
  * Copyright (C) 2006 Craig W. Nadler
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
  */
 
 #ifdef pr_fmt
@@ -49,7 +41,7 @@
 
 #define DEVICE_NAME "at_usb"
 #define MODULE_NAME "msm_usb_bridge"
-#define NUM_INSTANCE 3
+#define NUM_INSTANCE 4
 
 #define MAX_CDEV_INST_NAME	15
 #define MAX_CDEV_FUNC_NAME	5
@@ -58,7 +50,6 @@
 #define BRIDGE_RX_BUF_SIZE	2048
 #define BRIDGE_TX_QUEUE_SIZE	8
 #define BRIDGE_TX_BUF_SIZE	2048
-#define BRIDGE_RX_BUF_SIZE_STANDALONE  (50 * 1024)
 
 #define GS_LOG2_NOTIFY_INTERVAL		5  /* 1 << 5 == 32 msec */
 #define GS_NOTIFY_MAXPACKET		10 /* notification + 2 bytes */
@@ -137,6 +128,12 @@ struct f_cdev {
 	unsigned long           nbytes_to_port_bridge;
 	unsigned long		nbytes_from_port_bridge;
 
+	unsigned int		single_packet_mode;
+	unsigned int		rx_buf_size;
+	unsigned int		rx_queue_size;
+
+	struct dentry		*debugfs_root;
+
 	/* To test remote wakeup using debugfs */
 	u8 debugfs_rw_enable;
 };
@@ -146,13 +143,9 @@ struct f_cdev_opts {
 	struct f_cdev *port;
 	char *func_name;
 	u8 port_num;
+	u8 proto;
+	int refcnt;
 };
-
-struct usb_cser_debugfs {
-	struct dentry *debugfs_root;
-};
-
-static struct usb_cser_debugfs debugfs;
 
 static int major, minors;
 struct class *fcdev_classp;
@@ -166,7 +159,7 @@ static int usb_cser_connect(struct f_cdev *port);
 static void usb_cser_disconnect(struct f_cdev *port);
 static struct f_cdev *f_cdev_alloc(char *func_name, int portno);
 static void usb_cser_free_req(struct usb_ep *ep, struct usb_request *req);
-static void usb_cser_debugfs_exit(void);
+static void usb_cser_debugfs_exit(struct f_cdev *port);
 
 static struct usb_interface_descriptor cser_interface_desc = {
 	.bLength =		USB_DT_INTERFACE_SIZE,
@@ -174,8 +167,8 @@ static struct usb_interface_descriptor cser_interface_desc = {
 	/* .bInterfaceNumber = DYNAMIC */
 	.bNumEndpoints =	3,
 	.bInterfaceClass =	USB_CLASS_VENDOR_SPEC,
-	.bInterfaceSubClass =	0,
-	.bInterfaceProtocol =	0,
+	.bInterfaceSubClass =	USB_SUBCLASS_VENDOR_SPEC,
+	/* .bInterfaceProtocol = DYNAMIC */
 	/* .iInterface = DYNAMIC */
 };
 
@@ -351,9 +344,6 @@ static struct usb_gadget_strings *usb_cser_strings[] = {
 	NULL,
 };
 
-static bool standalone_mode;
-static unsigned int bridge_rx_buf_size = BRIDGE_RX_BUF_SIZE;
-
 static inline struct f_cdev *func_to_port(struct usb_function *f)
 {
 	return container_of(f, struct f_cdev, port_usb.func);
@@ -421,7 +411,14 @@ static void port_complete_set_line_coding(struct usb_ep *ep,
 
 static void usb_cser_free_func(struct usb_function *f)
 {
-	/* Do nothing as cser_alloc() doesn't alloc anything. */
+	unsigned long flags;
+	struct f_cdev_opts *opts = container_of(f->fi, struct f_cdev_opts,
+			func_inst);
+	struct f_cdev *port = opts->port;
+
+	spin_lock_irqsave(&port->port_lock, flags);
+	opts->refcnt--;
+	spin_unlock_irqrestore(&port->port_lock, flags);
 }
 
 static int
@@ -795,6 +792,8 @@ static int usb_cser_bind(struct usb_configuration *c, struct usb_function *f)
 	struct f_cdev *port = func_to_port(f);
 	int status;
 	struct usb_ep *ep;
+	struct f_cdev_opts *opts =
+			container_of(f->fi, struct f_cdev_opts, func_inst);
 
 	if (cser_string_defs[0].id == 0) {
 		status = usb_string_id(c->cdev);
@@ -808,6 +807,7 @@ static int usb_cser_bind(struct usb_configuration *c, struct usb_function *f)
 		goto fail;
 	port->port_usb.data_id = status;
 	cser_interface_desc.bInterfaceNumber = status;
+	cser_interface_desc.bInterfaceProtocol = opts->proto;
 
 	status = -ENODEV;
 	ep = usb_ep_autoconfig(cdev->gadget, &cser_fs_in_desc);
@@ -853,7 +853,7 @@ static int usb_cser_bind(struct usb_configuration *c, struct usb_function *f)
 	}
 
 	status = usb_assign_descriptors(f, cser_fs_function, cser_hs_function,
-			cser_ss_function, NULL);
+			cser_ss_function, cser_ss_function);
 	if (status)
 		goto fail;
 
@@ -891,7 +891,7 @@ static void cser_free_inst(struct usb_function_instance *fi)
 		mutex_lock(&chardev_ida_lock);
 		ida_simple_remove(&chardev_ida, opts->port->minor);
 		mutex_unlock(&chardev_ida_lock);
-		usb_cser_debugfs_exit();
+		usb_cser_debugfs_exit(opts->port);
 		put_device(&opts->port->dev);
 	}
 
@@ -904,6 +904,9 @@ static void usb_cser_unbind(struct usb_configuration *c, struct usb_function *f)
 {
 	struct f_cdev *port = func_to_port(f);
 
+	/* Reset string id */
+	cser_string_defs[0].id = 0;
+
 	usb_free_all_descriptors(f);
 	usb_cser_free_req(port->port_usb.notify, port->port_usb.notify_req);
 }
@@ -915,7 +918,7 @@ static int usb_cser_alloc_requests(struct usb_ep *ep, struct list_head *head,
 	int i;
 	struct usb_request *req;
 
-	pr_debug("ep:%pK head:%p num:%d size:%d cb:%p",
+	pr_debug("ep:%pK head:%p num:%d size:%d cb:%p\n",
 				ep, head, num, size, cb);
 
 	for (i = 0; i < num; i++) {
@@ -959,7 +962,7 @@ static void usb_cser_start_rx(struct f_cdev *port)
 
 		req = list_entry(pool->next, struct usb_request, list);
 		list_del_init(&req->list);
-		req->length = bridge_rx_buf_size;
+		req->length = port->rx_buf_size;
 		req->complete = usb_cser_read_complete;
 		spin_unlock_irqrestore(&port->port_lock, flags);
 		ret = usb_ep_queue(ep, req, GFP_KERNEL);
@@ -967,7 +970,10 @@ static void usb_cser_start_rx(struct f_cdev *port)
 		if (ret) {
 			pr_err("port(%d):%pK usb ep(%s) queue failed\n",
 					port->port_num, port, ep->name);
-			list_add(&req->list, pool);
+			if (port->is_connected)
+				list_add(&req->list, &port->read_pool);
+			else
+				usb_cser_free_req(port->port_usb.out, req);
 			break;
 		}
 	}
@@ -1053,7 +1059,9 @@ static void usb_cser_start_io(struct f_cdev *port)
 
 	ret = usb_cser_alloc_requests(port->port_usb.out,
 				&port->read_pool,
-				BRIDGE_RX_QUEUE_SIZE, bridge_rx_buf_size, 0,
+				port->rx_queue_size,
+				port->rx_buf_size,
+				0,
 				usb_cser_read_complete);
 	if (ret) {
 		pr_err("unable to allocate out requests\n");
@@ -1248,7 +1256,7 @@ ssize_t f_cdev_read(struct file *file,
 			current_rx_req = NULL;
 			current_rx_buf = NULL;
 		}
-		if (standalone_mode)
+		if (port->single_packet_mode)
 			break;
 	}
 
@@ -1555,7 +1563,7 @@ int usb_cser_connect(struct f_cdev *port)
 
 	ret = usb_ep_enable(cser->in);
 	if (ret) {
-		pr_err("usb_ep_enable failed eptype:IN ep:%pK, err:%d",
+		pr_err("usb_ep_enable failed eptype:IN ep:%pK, err:%d\n",
 					cser->in, ret);
 		return ret;
 	}
@@ -1563,7 +1571,7 @@ int usb_cser_connect(struct f_cdev *port)
 
 	ret = usb_ep_enable(cser->out);
 	if (ret) {
-		pr_err("usb_ep_enable failed eptype:OUT ep:%pK, err: %d",
+		pr_err("usb_ep_enable failed eptype:OUT ep:%pK, err: %d\n",
 					cser->out, ret);
 		cser->in->driver_data = 0;
 		return ret;
@@ -1666,16 +1674,16 @@ static ssize_t cser_rw_write(struct file *file, const char __user *ubuf,
 			pr_debug("Calling usb_func_wakeup\n");
 			ret = usb_func_wakeup(func);
 		} else {
-			pr_debug("Calling usb_gadget_wakeup");
+			pr_debug("Calling usb_gadget_wakeup\n");
 			ret = usb_gadget_wakeup(gadget);
 		}
 
 		if ((ret == -EBUSY) || (ret == -EAGAIN))
-			pr_debug("RW delayed due to LPM exit.");
+			pr_debug("RW delayed due to LPM exit.\n");
 		else if (ret)
-			pr_err("wakeup failed. ret=%d.", ret);
+			pr_err("wakeup failed. ret=%d.\n", ret);
 	} else {
-		pr_debug("RW disabled.");
+		pr_debug("RW disabled.\n");
 	}
 err:
 	return count;
@@ -1711,17 +1719,17 @@ static const struct file_operations cser_rem_wakeup_fops = {
 
 static void usb_cser_debugfs_init(struct f_cdev *port)
 {
-	debugfs.debugfs_root = debugfs_create_dir(port->name, NULL);
-	if (IS_ERR(debugfs.debugfs_root))
+	port->debugfs_root = debugfs_create_dir(port->name, NULL);
+	if (IS_ERR(port->debugfs_root))
 		return;
 
 	debugfs_create_file("remote_wakeup", 0600,
-			debugfs.debugfs_root, port, &cser_rem_wakeup_fops);
+			port->debugfs_root, port, &cser_rem_wakeup_fops);
 }
 
-static void usb_cser_debugfs_exit(void)
+static void usb_cser_debugfs_exit(struct f_cdev *port)
 {
-	debugfs_remove_recursive(debugfs.debugfs_root);
+	debugfs_remove_recursive(port->debugfs_root);
 }
 
 static void cdev_device_release(struct device *dev)
@@ -1744,7 +1752,7 @@ static struct f_cdev *f_cdev_alloc(char *func_name, int portno)
 	}
 
 	mutex_lock(&chardev_ida_lock);
-	if (idr_is_empty(&chardev_ida.idr)) {
+	if (ida_is_empty(&chardev_ida)) {
 		ret = usb_cser_alloc_chardev_region();
 		if (ret) {
 			mutex_unlock(&chardev_ida_lock);
@@ -1773,6 +1781,11 @@ static struct f_cdev *f_cdev_alloc(char *func_name, int portno)
 	INIT_LIST_HEAD(&port->read_pool);
 	INIT_LIST_HEAD(&port->read_queued);
 	INIT_LIST_HEAD(&port->write_pool);
+
+	/* Fill rx bridge parameters */
+	port->rx_buf_size = BRIDGE_RX_BUF_SIZE;
+	port->rx_queue_size = BRIDGE_RX_QUEUE_SIZE;
+	port->single_packet_mode = 0;
 
 	port->fcdev_wq = create_singlethread_workqueue(port->name);
 	if (!port->fcdev_wq) {
@@ -1815,7 +1828,7 @@ err_alloc_chardev:
 static void usb_cser_chardev_deinit(void)
 {
 
-	if (idr_is_empty(&chardev_ida.idr)) {
+	if (ida_is_empty(&chardev_ida)) {
 
 		if (major) {
 			unregister_chrdev_region(MKDEV(major, 0), minors);
@@ -1940,9 +1953,64 @@ static ssize_t usb_cser_status_store(struct config_item *item,
 	return len;
 }
 
+#define CDEV_BUF_ATTRIBUTE(name)					\
+static ssize_t usb_cser_##name##_show(struct config_item *item,		\
+			char *page)					\
+{									\
+	struct f_cdev *port = to_f_cdev_opts(item)->port;		\
+	unsigned long flags;						\
+	int ret;							\
+									\
+	spin_lock_irqsave(&port->port_lock, flags);			\
+	ret = scnprintf(page, PAGE_SIZE, "%u\n",			\
+			port->name);					\
+	spin_unlock_irqrestore(&port->port_lock, flags);		\
+									\
+	return ret;							\
+}									\
+									\
+static ssize_t usb_cser_##name##_store(struct config_item *item,	\
+			const char *page, size_t len)			\
+{									\
+	struct f_cdev_opts *opts = to_f_cdev_opts(item);		\
+	struct f_cdev *port = opts->port;				\
+	unsigned long flags;						\
+	int ret;							\
+	unsigned int val;						\
+									\
+	spin_lock_irqsave(&port->port_lock, flags);			\
+	if (opts->refcnt) {						\
+		ret = -EBUSY;						\
+		goto end;						\
+	}								\
+									\
+	ret = kstrtouint(page, 0, &val);				\
+	if (ret)							\
+		goto end;						\
+									\
+	port->name = val;						\
+	ret = len;							\
+									\
+end:									\
+	spin_unlock_irqrestore(&port->port_lock, flags);		\
+	return ret;							\
+}									\
+									\
+
+CDEV_BUF_ATTRIBUTE(rx_buf_size);
+CDEV_BUF_ATTRIBUTE(rx_queue_size);
+CDEV_BUF_ATTRIBUTE(single_packet_mode);
+
+CONFIGFS_ATTR(usb_cser_, single_packet_mode);
 CONFIGFS_ATTR(usb_cser_, status);
+CONFIGFS_ATTR(usb_cser_, rx_buf_size);
+CONFIGFS_ATTR(usb_cser_, rx_queue_size);
+
 static struct configfs_attribute *cserial_attrs[] = {
+	&usb_cser_attr_single_packet_mode,
 	&usb_cser_attr_status,
+	&usb_cser_attr_rx_buf_size,
+	&usb_cser_attr_rx_queue_size,
 	NULL,
 };
 
@@ -2025,6 +2093,9 @@ static int cser_set_inst_name(struct usb_function_instance *f, const char *name)
 		port->port_usb.send_modem_ctrl_bits = dun_cser_send_ctrl_bits;
 		port->port_usb.disconnect = dun_cser_disconnect;
 		port->port_usb.send_break = dun_cser_send_break;
+		opts->proto = 0x40;
+	} else {
+		opts->proto = 0x60;
 	}
 
 	return 0;
@@ -2050,6 +2121,11 @@ static struct usb_function *cser_alloc(struct usb_function_instance *fi)
 {
 	struct f_cdev_opts *opts = to_fi_cdev_opts(fi);
 	struct f_cdev *port = opts->port;
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->port_lock, flags);
+	opts->refcnt++;
+	spin_unlock_irqrestore(&port->port_lock, flags);
 
 	port->port_usb.func.name = "cser";
 	port->port_usb.func.strings = usb_cser_strings;
@@ -2064,28 +2140,6 @@ static struct usb_function *cser_alloc(struct usb_function_instance *fi)
 
 	return &port->port_usb.func;
 }
-
-static int __init f_cdev_init(void)
-{
-	char *cmdline;
-
-	cmdline = strnstr(boot_command_line,
-			"msm_drm.dsi_display0=dsi_sim_vid_display",
-	strlen(boot_command_line));
-	if (cmdline) {
-		pr_debug("%s tethered mode cmdline:%s\n",
-				__func__, cmdline);
-		standalone_mode = false;
-		bridge_rx_buf_size = BRIDGE_RX_BUF_SIZE;
-	} else {
-		pr_debug("%s standalone mode cmdline:\n",
-				__func__);
-		standalone_mode = true;
-		bridge_rx_buf_size = BRIDGE_RX_BUF_SIZE_STANDALONE;
-	}
-	return 0;
-}
-device_initcall(f_cdev_init);
 
 DECLARE_USB_FUNCTION_INIT(cser, cser_alloc_inst, cser_alloc);
 MODULE_DESCRIPTION("USB Serial Character Driver");

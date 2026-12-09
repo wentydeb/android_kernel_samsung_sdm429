@@ -1,4 +1,5 @@
-/* Copyright (c) 2013-2018, 2020, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2013-2018, 2020 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -210,7 +211,7 @@ int msm_isp_update_bandwidth(enum msm_isp_hw_client client,
 void msm_isp_deinit_bandwidth_mgr(enum msm_isp_hw_client client)
 {
 	if (client >= MAX_ISP_CLIENT) {
-		pr_err("invalid Client id %d", client);
+		pr_err("invalid Client id %d\n", client);
 		return;
 	}
 	mutex_lock(&bandwidth_mgr_mutex);
@@ -307,7 +308,7 @@ int msm_isp_get_clk_info(struct vfe_device *vfe_dev,
 
 	ISP_DBG("count = %d\n", count);
 	if (count <= 0) {
-		pr_err("no clocks found in device tree, count=%d", count);
+		pr_err("no clocks found in device tree, count=%d\n", count);
 		return 0;
 	}
 
@@ -565,14 +566,14 @@ static int msm_isp_proc_cmd_list_unlocked(struct vfe_device *vfe_dev, void *arg)
 	struct msm_vfe_cfg_cmd2 cfg_cmd;
 
 	if (!vfe_dev || !arg) {
-		pr_err("%s:%d failed: vfe_dev %pK arg %pK", __func__, __LINE__,
-			vfe_dev, arg);
+		pr_err("%s:%d failed: vfe_dev %pK arg %pK\n",
+			__func__, __LINE__, vfe_dev, arg);
 		return -EINVAL;
 	}
 
 	rc = msm_isp_proc_cmd(vfe_dev, &proc_cmd->cfg_cmd);
 	if (rc < 0)
-		pr_err("%s:%d failed: rc %d", __func__, __LINE__, rc);
+		pr_err("%s:%d failed: rc %d\n", __func__, __LINE__, rc);
 
 	cmd = *proc_cmd;
 
@@ -599,7 +600,7 @@ static int msm_isp_proc_cmd_list_unlocked(struct vfe_device *vfe_dev, void *arg)
 
 		rc = msm_isp_proc_cmd(vfe_dev, &cfg_cmd);
 		if (rc < 0)
-			pr_err("%s:%d failed: rc %d", __func__, __LINE__, rc);
+			pr_err("%s:%d failed: rc %d\n", __func__, __LINE__, rc);
 
 		cmd = cmd_next;
 	}
@@ -644,14 +645,14 @@ static int msm_isp_proc_cmd_list_compat(struct vfe_device *vfe_dev, void *arg)
 	struct msm_vfe_cfg_cmd2 current_cmd;
 
 	if (!vfe_dev || !arg) {
-		pr_err("%s:%d failed: vfe_dev %pK arg %pK", __func__, __LINE__,
-			vfe_dev, arg);
+		pr_err("%s:%d failed: vfe_dev %pK arg %pK\n",
+			__func__, __LINE__, vfe_dev, arg);
 		return -EINVAL;
 	}
 	msm_isp_compat_to_proc_cmd(&current_cmd, &proc_cmd->cfg_cmd);
 	rc = msm_isp_proc_cmd(vfe_dev, &current_cmd);
 	if (rc < 0)
-		pr_err("%s:%d failed: rc %d", __func__, __LINE__, rc);
+		pr_err("%s:%d failed: rc %d\n", __func__, __LINE__, rc);
 
 	cmd = *proc_cmd;
 
@@ -677,7 +678,7 @@ static int msm_isp_proc_cmd_list_compat(struct vfe_device *vfe_dev, void *arg)
 		msm_isp_compat_to_proc_cmd(&current_cmd, &cmd_next.cfg_cmd);
 		rc = msm_isp_proc_cmd(vfe_dev, &current_cmd);
 		if (rc < 0)
-			pr_err("%s:%d failed: rc %d", __func__, __LINE__, rc);
+			pr_err("%s:%d failed: rc %d\n", __func__, __LINE__, rc);
 
 		cmd = cmd_next;
 	}
@@ -779,16 +780,16 @@ static long msm_isp_ioctl_unlocked(struct v4l2_subdev *sd,
 		break;
 	case VIDIOC_MSM_ISP_FETCH_ENG_START:
 		mutex_lock(&vfe_dev->core_mutex);
-		rc = vfe_dev->hw_info->vfe_ops.core_ops.
-			start_fetch_eng(vfe_dev, arg);
+		rc = vfe_dev->hw_info->vfe_ops.core_ops.start_fetch_eng(
+			vfe_dev, arg);
 		mutex_unlock(&vfe_dev->core_mutex);
 		break;
 	case VIDIOC_MSM_ISP_REG_UPDATE_CMD:
 		if (arg) {
 			enum msm_vfe_input_src frame_src =
 				*((enum msm_vfe_input_src *)arg);
-			vfe_dev->hw_info->vfe_ops.core_ops.
-				reg_update(vfe_dev, (1 << frame_src));
+			vfe_dev->hw_info->vfe_ops.core_ops.reg_update(vfe_dev,
+				(1 << frame_src));
 			vfe_dev->axi_data.src_info[frame_src].last_updt_frm_id =
 			  vfe_dev->axi_data.src_info[frame_src].frame_id;
 		}
@@ -1222,36 +1223,18 @@ int msm_isp_proc_cmd(struct vfe_device *vfe_dev, void *arg)
 		pr_err("%s: Passed num_cfg as 0\n", __func__);
 		return -EINVAL;
 	}
-
-	reg_cfg_cmd = kzalloc(sizeof(struct msm_vfe_reg_cfg_cmd)*
-		proc_cmd->num_cfg, GFP_KERNEL);
-	if (!reg_cfg_cmd) {
-		rc = -ENOMEM;
-		goto reg_cfg_failed;
-	}
-
-	if (copy_from_user(reg_cfg_cmd,
-		(void __user *)(proc_cmd->cfg_cmd),
-		sizeof(struct msm_vfe_reg_cfg_cmd) * proc_cmd->num_cfg)) {
-		rc = -EFAULT;
-		goto copy_cmd_failed;
-	}
+	reg_cfg_cmd = memdup_user((void __user *)(proc_cmd->cfg_cmd),
+			sizeof(struct msm_vfe_reg_cfg_cmd)*proc_cmd->num_cfg);
+	if (IS_ERR(reg_cfg_cmd))
+		return PTR_ERR(reg_cfg_cmd);
 
 	if (proc_cmd->cmd_len > 0 &&
 		proc_cmd->cmd_len < UINT16_MAX) {
-		cfg_data = kzalloc(proc_cmd->cmd_len, GFP_KERNEL);
-		if (!cfg_data) {
-			pr_err("%s: cfg_data alloc failed\n", __func__);
-			rc = -ENOMEM;
-			goto cfg_data_failed;
-		}
+		cfg_data = memdup_user((void __user *)(proc_cmd->cfg_data),
+			proc_cmd->cmd_len);
+		if (IS_ERR(cfg_data))
+			return PTR_ERR(cfg_data);
 
-		if (copy_from_user(cfg_data,
-			(void __user *)(proc_cmd->cfg_data),
-			proc_cmd->cmd_len)) {
-			rc = -EFAULT;
-			goto copy_cmd_failed;
-		}
 	}
 
 	for (i = 0; i < proc_cmd->num_cfg; i++)
@@ -1266,10 +1249,6 @@ int msm_isp_proc_cmd(struct vfe_device *vfe_dev, void *arg)
 
 copy_cmd_failed:
 	kfree(cfg_data);
-cfg_data_failed:
-	kfree(reg_cfg_cmd);
-reg_cfg_failed:
-	return rc;
 }
 
 int msm_isp_send_event(struct vfe_device *vfe_dev,
@@ -1530,8 +1509,8 @@ void msm_isp_process_error_info(struct vfe_device *vfe_dev)
 
 	if (error_info->error_count == 1 ||
 		!(error_info->info_dump_frame_count % 100)) {
-		vfe_dev->hw_info->vfe_ops.core_ops.
-			process_error_status(vfe_dev);
+		vfe_dev->hw_info->vfe_ops.core_ops.process_error_status(
+				vfe_dev);
 		error_info->error_mask0 = 0;
 		error_info->error_mask1 = 0;
 		error_info->camif_status = 0;
@@ -1579,9 +1558,8 @@ static void msm_isp_process_overflow_irq(
 	if (atomic_read(&vfe_dev->error_info.overflow_state) != NO_OVERFLOW) {
 		uint32_t halt_restart_mask0, halt_restart_mask1;
 
-		vfe_dev->hw_info->vfe_ops.core_ops.
-		get_halt_restart_mask(&halt_restart_mask0,
-			&halt_restart_mask1);
+		vfe_dev->hw_info->vfe_ops.core_ops.get_halt_restart_mask(
+			&halt_restart_mask0, &halt_restart_mask1);
 		*irq_status0 &= halt_restart_mask0;
 		*irq_status1 &= halt_restart_mask1;
 
@@ -1589,8 +1567,7 @@ static void msm_isp_process_overflow_irq(
 	}
 
 	/*Check if any overflow bit is set*/
-	vfe_dev->hw_info->vfe_ops.core_ops.
-		get_overflow_mask(&overflow_mask);
+	vfe_dev->hw_info->vfe_ops.core_ops.get_overflow_mask(&overflow_mask);
 	overflow_mask &= *irq_status1;
 
 	if (overflow_mask) {
@@ -1617,8 +1594,8 @@ static void msm_isp_process_overflow_irq(
 		vfe_dev->hw_info->vfe_ops.axi_ops.halt(vfe_dev, 0);
 
 		/*Stop CAMIF Immediately*/
-		vfe_dev->hw_info->vfe_ops.core_ops.
-			update_camif_state(vfe_dev, DISABLE_CAMIF_IMMEDIATELY);
+		vfe_dev->hw_info->vfe_ops.core_ops.update_camif_state(vfe_dev,
+				DISABLE_CAMIF_IMMEDIATELY);
 
 		/*Update overflow state*/
 		*irq_status0 = 0;
@@ -1661,8 +1638,8 @@ irqreturn_t msm_isp_process_irq(int irq_num, void *data)
 	uint32_t irq_status0, irq_status1;
 	uint32_t error_mask0, error_mask1;
 
-	vfe_dev->hw_info->vfe_ops.irq_ops.
-		read_irq_status(vfe_dev, &irq_status0, &irq_status1);
+	vfe_dev->hw_info->vfe_ops.irq_ops.read_irq_status(vfe_dev,
+				&irq_status0, &irq_status1);
 
 	if ((irq_status0 == 0) && (irq_status1 == 0)) {
 		pr_err_ratelimited("%s:VFE%d irq_status0 & 1 are both 0\n",
@@ -1673,8 +1650,8 @@ irqreturn_t msm_isp_process_irq(int irq_num, void *data)
 	msm_isp_process_overflow_irq(vfe_dev,
 		&irq_status0, &irq_status1);
 
-	vfe_dev->hw_info->vfe_ops.core_ops.
-		get_error_mask(&error_mask0, &error_mask1);
+	vfe_dev->hw_info->vfe_ops.core_ops.get_error_mask(&error_mask0,
+		&error_mask1);
 	error_mask0 &= irq_status0;
 	error_mask1 &= irq_status1;
 	irq_status0 &= ~error_mask0;
@@ -1886,7 +1863,7 @@ int msm_isp_open_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 #ifdef CONFIG_MSM_AVTIMER
 static void msm_isp_end_avtimer(void)
 {
-	msm_isp_stop_avtimer();
+	avcs_core_disable_power_collapse(0);
 }
 #else
 static void msm_isp_end_avtimer(void)

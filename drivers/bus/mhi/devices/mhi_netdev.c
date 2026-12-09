@@ -1,14 +1,5 @@
-/* Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- */
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.*/
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -33,41 +24,34 @@
 
 #ifdef CONFIG_MHI_DEBUG
 
-#define IPC_LOG_LVL (MHI_MSG_LVL_VERBOSE)
-
-#define MHI_ASSERT(cond, msg) do { \
-	if (cond) \
-		panic(msg); \
-} while (0)
-
 #define MSG_VERB(fmt, ...) do { \
 	if (mhi_netdev->msg_lvl <= MHI_MSG_LVL_VERBOSE) \
 		pr_err("[D][%s] " fmt, __func__, ##__VA_ARGS__);\
-	if (mhi_netdev->ipc_log && (mhi_netdev->ipc_log_lvl <= \
+	if (mhi_netdev->ipc_log && (*mhi_netdev->ipc_log_lvl <= \
 				    MHI_MSG_LVL_VERBOSE)) \
 		ipc_log_string(mhi_netdev->ipc_log, "[D][%s] " fmt, \
 			       __func__, ##__VA_ARGS__); \
 } while (0)
 
+#define MHI_NETDEV_NAPI_POLL_WEIGHT (64)
+
 #else
 
-#define IPC_LOG_LVL (MHI_MSG_LVL_ERROR)
-
-#define MHI_ASSERT(cond, msg) do { \
-	if (cond) { \
-		MSG_ERR(msg); \
-		WARN_ON(cond); \
-	} \
+#define MSG_VERB(fmt, ...) do { \
+	if (mhi_netdev->ipc_log && (*mhi_netdev->ipc_log_lvl <= \
+				    MHI_MSG_LVL_VERBOSE)) \
+		ipc_log_string(mhi_netdev->ipc_log, "[D][%s] " fmt, \
+			       __func__, ##__VA_ARGS__); \
 } while (0)
 
-#define MSG_VERB(fmt, ...)
+#define MHI_NETDEV_NAPI_POLL_WEIGHT (128)
 
 #endif
 
 #define MSG_LOG(fmt, ...) do { \
 	if (mhi_netdev->msg_lvl <= MHI_MSG_LVL_INFO) \
 		pr_err("[I][%s] " fmt, __func__, ##__VA_ARGS__);\
-	if (mhi_netdev->ipc_log && (mhi_netdev->ipc_log_lvl <= \
+	if (mhi_netdev->ipc_log && (*mhi_netdev->ipc_log_lvl <= \
 				    MHI_MSG_LVL_INFO)) \
 		ipc_log_string(mhi_netdev->ipc_log, "[I][%s] " fmt, \
 			       __func__, ##__VA_ARGS__); \
@@ -76,10 +60,15 @@
 #define MSG_ERR(fmt, ...) do { \
 	if (mhi_netdev->msg_lvl <= MHI_MSG_LVL_ERROR) \
 		pr_err("[E][%s] " fmt, __func__, ##__VA_ARGS__); \
-	if (mhi_netdev->ipc_log && (mhi_netdev->ipc_log_lvl <= \
+	if (mhi_netdev->ipc_log && (*mhi_netdev->ipc_log_lvl <= \
 				    MHI_MSG_LVL_ERROR)) \
 		ipc_log_string(mhi_netdev->ipc_log, "[E][%s] " fmt, \
 			       __func__, ##__VA_ARGS__); \
+} while (0)
+
+#define MHI_ASSERT(cond, msg) do { \
+	if (cond) \
+		panic(msg); \
 } while (0)
 
 struct mhi_net_chain {
@@ -115,11 +104,12 @@ struct mhi_netdev {
 
 	struct dentry *dentry;
 	enum MHI_DEBUG_LEVEL msg_lvl;
-	enum MHI_DEBUG_LEVEL ipc_log_lvl;
+	enum MHI_DEBUG_LEVEL *ipc_log_lvl;
 	void *ipc_log;
 
 	/* debug stats */
 	u32 abuffers, kbuffers, rbuffers;
+	bool napi_scheduled;
 };
 
 struct mhi_netdev_priv {
@@ -169,7 +159,7 @@ static struct mhi_netbuf *mhi_netdev_alloc(struct device *dev,
 	struct mhi_buf *mhi_buf;
 	void *vaddr;
 
-	page = __dev_alloc_pages(gfp, order);
+	page = __dev_alloc_pages(gfp | __GFP_NOMEMALLOC, order);
 	if (!page)
 		return NULL;
 
@@ -420,6 +410,8 @@ static void mhi_netdev_free_pool(struct mhi_netdev *mhi_netdev)
 		__free_pages(mhi_buf->page, mhi_netdev->order);
 		mhi_netdev->bg_pool_size--;
 	}
+
+	kfree(mhi_netdev->bg_pool);
 }
 
 static int mhi_netdev_alloc_thread(void *data)
@@ -458,6 +450,7 @@ static int mhi_netdev_alloc_thread(void *data)
 
 		/* replenish the ring */
 		napi_schedule(mhi_netdev->napi);
+		mhi_netdev->napi_scheduled = true;
 
 		/* wait for buffers to run low or thread to stop */
 		wait_event_interruptible(mhi_netdev->alloc_event,
@@ -484,7 +477,7 @@ static int mhi_netdev_poll(struct napi_struct *napi, int budget)
 	struct mhi_net_chain *chain = mhi_netdev->chain;
 	int rx_work = 0;
 
-	MSG_VERB("Entered\n");
+	MSG_VERB("Entr:%d\n", budget);
 
 	rx_work = mhi_poll(mhi_dev, budget);
 
@@ -497,6 +490,7 @@ static int mhi_netdev_poll(struct napi_struct *napi, int budget)
 	if (rx_work < 0) {
 		MSG_ERR("Error polling ret:%d\n", rx_work);
 		napi_complete(napi);
+		mhi_netdev->napi_scheduled = false;
 		return 0;
 	}
 
@@ -507,10 +501,12 @@ static int mhi_netdev_poll(struct napi_struct *napi, int budget)
 		mhi_netdev_queue(mhi_netdev, rsc_dev->mhi_dev);
 
 	/* complete work if # of packet processed less than allocated budget */
-	if (rx_work < budget)
+	if (rx_work < budget) {
 		napi_complete(napi);
+		mhi_netdev->napi_scheduled = false;
+	}
 
-	MSG_VERB("polled %d pkts\n", rx_work);
+	MSG_VERB("polled %d\n", rx_work);
 
 	return rx_work;
 }
@@ -690,7 +686,7 @@ static int mhi_netdev_enable_iface(struct mhi_netdev *mhi_netdev)
 	struct device_node *of_node = mhi_dev->dev.of_node;
 	struct mhi_netdev_priv *mhi_netdev_priv;
 
-	mhi_netdev->alias = of_alias_get_id(of_node, "mhi_netdev");
+	mhi_netdev->alias = of_alias_get_id(of_node, "mhi-netdev");
 	if (mhi_netdev->alias < 0)
 		return -ENODEV;
 
@@ -729,7 +725,8 @@ static int mhi_netdev_enable_iface(struct mhi_netdev *mhi_netdev)
 	}
 
 	netif_napi_add(mhi_netdev->ndev, mhi_netdev->napi,
-		       mhi_netdev_poll, NAPI_POLL_WEIGHT);
+		       mhi_netdev_poll, MHI_NETDEV_NAPI_POLL_WEIGHT);
+
 	ret = register_netdev(mhi_netdev->ndev);
 	if (ret) {
 		MSG_ERR("Network device registration failed\n");
@@ -783,6 +780,7 @@ static void mhi_netdev_push_skb(struct mhi_netdev *mhi_netdev,
 			mhi_result->bytes_xferd, mhi_netdev->mru);
 	skb->dev = mhi_netdev->ndev;
 	skb->protocol = mhi_netdev_ip_type_trans(*(u8 *)mhi_buf->buf);
+	skb_set_mac_header(skb, 0);
 	netif_receive_skb(skb);
 }
 
@@ -818,6 +816,7 @@ static void mhi_netdev_xfer_dl_cb(struct mhi_device *mhi_dev,
 	/* we support chaining */
 	skb = alloc_skb(0, GFP_ATOMIC);
 	if (likely(skb)) {
+		skb_set_mac_header(skb, 0);
 		skb_add_rx_frag(skb, 0, mhi_buf->page, 0,
 				mhi_result->bytes_xferd, mhi_netdev->mru);
 		/* this is first on list */
@@ -844,6 +843,7 @@ static void mhi_netdev_status_cb(struct mhi_device *mhi_dev, enum MHI_CB mhi_cb)
 		return;
 
 	napi_schedule(mhi_netdev->napi);
+	mhi_netdev->napi_scheduled = true;
 }
 
 #ifdef CONFIG_DEBUG_FS
@@ -860,6 +860,9 @@ static int mhi_netdev_debugfs_stats_show(struct seq_file *m, void *d)
 		   mhi_netdev->bg_pool_size, mhi_netdev->bg_pool_limit,
 		   mhi_netdev->abuffers, mhi_netdev->kbuffers,
 		   mhi_netdev->rbuffers);
+
+	seq_printf(m, "chaining SKBs:%s\n", (mhi_netdev->chain) ?
+		   "enabled" : "disabled");
 
 	return 0;
 }
@@ -921,7 +924,7 @@ static void mhi_netdev_create_debugfs_dir(void)
 
 #else
 
-static void mhi_netdev_create_debugfs(struct mhi_netdev_private *mhi_netdev)
+static void mhi_netdev_create_debugfs(struct mhi_netdev *mhi_netdev)
 {
 }
 
@@ -949,6 +952,7 @@ static void mhi_netdev_remove(struct mhi_device *mhi_dev)
 	unregister_netdev(mhi_netdev->ndev);
 	netif_napi_del(mhi_netdev->napi);
 	free_netdev(mhi_netdev->ndev);
+	mhi_netdev->ndev = NULL;
 
 	if (!IS_ERR_OR_NULL(mhi_netdev->dentry))
 		debugfs_remove_recursive(mhi_netdev->dentry);
@@ -981,6 +985,7 @@ static int mhi_netdev_probe(struct mhi_device *mhi_dev,
 	int ret;
 	struct mhi_netdev *mhi_netdev, *p_netdev = NULL;
 	struct device_node *of_node = mhi_dev->dev.of_node;
+	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 	int nr_tre;
 	char node_name[32];
 	struct device_node *phandle;
@@ -1088,7 +1093,7 @@ static int mhi_netdev_probe(struct mhi_device *mhi_dev,
 			 mhi_netdev->alias);
 		mhi_netdev->ipc_log = ipc_log_context_create(IPC_LOG_PAGES,
 							     node_name, 0);
-		mhi_netdev->ipc_log_lvl = IPC_LOG_LVL;
+		mhi_netdev->ipc_log_lvl = &mhi_cntrl->log_lvl;
 
 		mhi_netdev_create_debugfs(mhi_netdev);
 	}
@@ -1101,12 +1106,14 @@ static int mhi_netdev_probe(struct mhi_device *mhi_dev,
 	 * by triggering a napi_poll
 	 */
 	napi_schedule(mhi_netdev->napi);
+	mhi_netdev->napi_scheduled = true;
 
 	return 0;
 }
 
 static const struct mhi_device_id mhi_netdev_match_table[] = {
 	{ .chan = "IP_HW0" },
+	{ .chan = "IP_HW_ADPL" },
 	{ .chan = "IP_HW0_RSC" },
 	{},
 };

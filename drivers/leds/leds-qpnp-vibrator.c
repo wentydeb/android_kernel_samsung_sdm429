@@ -1,13 +1,6 @@
-/* Copyright (c) 2013-2015, 2018-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2015, 2018-2019, 2021, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -23,10 +16,10 @@
 #include <linux/err.h>
 #include <linux/leds.h>
 #include <linux/device.h>
-#include <linux/qpnp/pwm.h>
+#include <linux/pwm.h>
 
-#define QPNP_VIB_VTG_CTL(base)		(base + 0x41)
-#define QPNP_VIB_EN_CTL(base)		(base + 0x46)
+#define QPNP_VIB_VTG_CTL(base)		((base) + 0x41)
+#define QPNP_VIB_EN_CTL(base)		((base) + 0x46)
 
 #define QPNP_VIB_MAX_LEVEL		31
 #define QPNP_VIB_MIN_LEVEL		12
@@ -60,7 +53,6 @@ struct qpnp_vib {
 	struct work_struct work;
 	struct qpnp_pwm_info pwm_info;
 	enum   qpnp_vib_mode mode;
-
 	u8  reg_vtg_ctl;
 	u8  reg_en_ctl;
 	u8  active_low;
@@ -105,17 +97,20 @@ static int qpnp_vibrator_config(struct qpnp_vib *vib)
 	rc = qpnp_vib_read_u8(vib, &reg, QPNP_VIB_VTG_CTL(vib->base));
 	if (rc < 0)
 		return rc;
+
 	reg &= ~QPNP_VIB_VTG_SET_MASK;
 	reg |= (vib->vtg_level & QPNP_VIB_VTG_SET_MASK);
 	rc = qpnp_vib_write_u8(vib, &reg, QPNP_VIB_VTG_CTL(vib->base));
 	if (rc)
 		return rc;
+
 	vib->reg_vtg_ctl = reg;
 
 	/* Configure the VIB ENABLE regiser */
 	rc = qpnp_vib_read_u8(vib, &reg, QPNP_VIB_EN_CTL(vib->base));
 	if (rc < 0)
 		return rc;
+
 	reg |= (!!vib->active_low) << QPNP_VIB_LOGIC_SHIFT;
 	if (vib->mode != QPNP_VIB_MANUAL) {
 		vib->pwm_info.pwm_dev = pwm_request(vib->pwm_info.pwm_channel,
@@ -139,6 +134,7 @@ static int qpnp_vibrator_config(struct qpnp_vib *vib)
 	rc = qpnp_vib_write_u8(vib, &reg, QPNP_VIB_EN_CTL(vib->base));
 	if (rc < 0)
 		return rc;
+
 	vib->reg_en_ctl = reg;
 
 	return rc;
@@ -311,7 +307,7 @@ static ssize_t qpnp_vib_get_state(struct device *dev,
 	struct led_classdev *cdev = dev_get_drvdata(dev);
 	struct qpnp_vib *chip = container_of(cdev, struct qpnp_vib, cdev);
 
-	return snprintf(buf, PAGE_SIZE, "%d\n", !!chip->reg_en_ctl);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", !!chip->reg_en_ctl);
 }
 
 static ssize_t qpnp_vib_set_state(struct device *dev,
@@ -334,9 +330,8 @@ static ssize_t qpnp_vib_get_duration(struct device *dev,
 		time_us = ktime_to_us(time_rem);
 	}
 
-	return snprintf(buf, PAGE_SIZE, "%lld\n", div_s64(time_us, 1000));
+	return scnprintf(buf, PAGE_SIZE, "%lld\n", div_s64(time_us, 1000));
 }
-
 
 static ssize_t qpnp_vib_set_duration(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
@@ -369,7 +364,7 @@ static ssize_t qpnp_vib_get_activate(struct device *dev,
 	struct led_classdev *cdev = dev_get_drvdata(dev);
 	struct qpnp_vib *vib = container_of(cdev, struct qpnp_vib, cdev);
 
-	return snprintf(buf, PAGE_SIZE, "%d\n", vib->state);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", vib->state);
 }
 
 static ssize_t qpnp_vib_set_activate(struct device *dev,
@@ -498,7 +493,7 @@ static int qpnp_vibrator_remove(struct platform_device *pdev)
 	struct qpnp_vib *vib = dev_get_drvdata(&pdev->dev);
 	int i;
 
-/* Removing sysfs entries */
+	/* Removing sysfs entries */
 	for (i = 0; i < ARRAY_SIZE(qpnp_vib_attrs); i++)
 		sysfs_remove_file(&vib->cdev.dev->kobj,
 				&qpnp_vib_attrs[i].attr);

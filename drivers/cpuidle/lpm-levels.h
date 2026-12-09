@@ -1,24 +1,19 @@
-/* Copyright (c) 2014-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+/*
+ * Copyright (c) 2014-2019, The Linux Foundation. All rights reserved.
  */
 
 #include <soc/qcom/pm.h>
-#include <soc/qcom/spm.h>
 
 #define NR_LPM_LEVELS 8
 #define MAXSAMPLES 5
 #define CLUST_SMPL_INVLD_TIME 40000
 #define DEFAULT_PREMATURE_CNT 3
 #define DEFAULT_STDDEV 100
+#define DEFAULT_IPI_STDDEV 400
 #define DEFAULT_TIMER_ADD 100
+#define DEFAULT_IPI_TIMER_ADD 900
 #define TIMER_ADD_LOW 100
 #define TIMER_ADD_HIGH 1500
 #define STDDEV_LOW 100
@@ -27,11 +22,8 @@
 #define PREMATURE_CNT_HIGH 5
 
 struct power_params {
-	uint32_t latency_us;		/* Enter + Exit latency */
-	uint32_t ss_power;		/* Steady state power */
-	uint32_t energy_overhead;	/* Enter + exit over head */
-	uint32_t time_overhead_us;	/* Enter + exit overhead */
-	uint32_t residencies[NR_LPM_LEVELS];
+	uint32_t entry_latency;		/* Entry latency */
+	uint32_t exit_latency;		/* Exit latency */
 	uint32_t min_residency;
 	uint32_t max_residency;
 };
@@ -56,6 +48,8 @@ struct lpm_cpu {
 	uint32_t ref_premature_cnt;
 	uint32_t tmr_add;
 	bool lpm_prediction;
+	bool ipi_prediction;
+	uint64_t bias;
 	struct cpuidle_driver *drv;
 	struct lpm_cluster *parent;
 };
@@ -63,7 +57,7 @@ struct lpm_cpu {
 struct lpm_level_avail {
 	bool idle_enabled;
 	bool suspend_enabled;
-	uint32_t latency_us;
+	uint32_t exit_latency;
 	struct kobject *kobj;
 	struct kobj_attribute idle_enabled_attr;
 	struct kobj_attribute suspend_enabled_attr;
@@ -128,7 +122,7 @@ void free_cluster_node(struct lpm_cluster *cluster);
 void cluster_dt_walkthrough(struct lpm_cluster *cluster);
 
 int create_cluster_lvl_nodes(struct lpm_cluster *p, struct kobject *kobj);
-bool lpm_cpu_mode_allow(unsigned int cpu,
+int lpm_cpu_mode_allow(unsigned int cpu,
 		unsigned int mode, bool from_idle);
 bool lpm_cluster_mode_allow(struct lpm_cluster *cluster,
 		unsigned int mode, bool from_idle);
@@ -137,7 +131,7 @@ uint32_t *get_per_cpu_min_residency(int cpu);
 extern struct lpm_cluster *lpm_root_node;
 
 #if defined(CONFIG_SMP)
-extern DEFINE_PER_CPU(bool, pending_ipi);
+DECLARE_PER_CPU(bool, pending_ipi);
 static inline bool is_IPI_pending(const struct cpumask *mask)
 {
 	unsigned int cpu;

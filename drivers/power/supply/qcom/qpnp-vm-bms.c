@@ -1,14 +1,8 @@
-/* Copyright (c) 2014-2016, 2018-2020, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2014-2016, 2018-2021, The Linux Foundation. All rights reserved.
  */
+
 #define pr_fmt(fmt)	"VBMS: %s: " fmt, __func__
 
 #include <linux/module.h>
@@ -33,6 +27,8 @@
 #include <linux/debugfs.h>
 #include <linux/input/qpnp-power-on.h>
 #include <linux/qpnp/qpnp-adc.h>
+#include <linux/iio/iio.h>
+#include <linux/iio/consumer.h>
 #include <linux/of_batterydata.h>
 #include <linux/batterydata-interface.h>
 #include <linux/qpnp/qpnp-revid.h>
@@ -125,6 +121,71 @@
 
 #define DEBUG_BATT_ID_LOW	6500
 #define DEBUG_BATT_ID_HIGH	8500
+
+#define VADC1_LC_USR_BASE       0x3100
+#define INT_TEST_VAL_OFFSET     0xE1
+#define QPNP_VBAT_COEFF_1       3000
+#define QPNP_VBAT_COEFF_2       45810000
+#define QPNP_VBAT_COEFF_3       100000
+#define QPNP_VBAT_COEFF_4       3500
+#define QPNP_VBAT_COEFF_5       80000000
+#define QPNP_VBAT_COEFF_6       4400
+#define QPNP_VBAT_COEFF_7       32200000
+#define QPNP_VBAT_COEFF_8       3880
+#define QPNP_VBAT_COEFF_9       5770
+#define QPNP_VBAT_COEFF_10      3660
+#define QPNP_VBAT_COEFF_11      5320
+#define QPNP_VBAT_COEFF_12      8060000
+#define QPNP_VBAT_COEFF_13      102640000
+#define QPNP_VBAT_COEFF_14      22220000
+#define QPNP_VBAT_COEFF_15      83060000
+#define QPNP_VBAT_COEFF_16      2810
+#define QPNP_VBAT_COEFF_17      5260
+#define QPNP_VBAT_COEFF_18      8027
+#define QPNP_VBAT_COEFF_19      2347
+#define QPNP_VBAT_COEFF_20      6043
+#define QPNP_VBAT_COEFF_21      1914
+#define QPNP_VBAT_OFFSET_SMIC   9446
+#define QPNP_VBAT_OFFSET_GF     9441
+#define QPNP_OCV_OFFSET_SMIC    4596
+#define QPNP_OCV_OFFSET_GF      5896
+#define QPNP_VBAT_COEFF_22      6800
+#define QPNP_VBAT_COEFF_23      3500
+#define QPNP_VBAT_COEFF_24      4360
+#define QPNP_VBAT_COEFF_25      8060
+#define QPNP_VBAT_COEFF_26      7895
+#define QPNP_VBAT_COEFF_27      5658
+#define QPNP_VBAT_COEFF_28      5760
+#define QPNP_VBAT_COEFF_29      7900
+#define QPNP_VBAT_COEFF_30      5660
+#define QPNP_VBAT_COEFF_31      3620
+#define QPNP_VBAT_COEFF_32      1230
+#define QPNP_VBAT_COEFF_33      5760
+#define QPNP_VBAT_COEFF_34      4080
+#define QPNP_VBAT_COEFF_35      7000
+#define QPNP_VBAT_COEFF_36      3040
+#define QPNP_VBAT_COEFF_37      3850
+#define QPNP_VBAT_COEFF_38      5000
+#define QPNP_VBAT_COEFF_39      2610
+#define QPNP_VBAT_COEFF_40      4190
+#define QPNP_VBAT_COEFF_41      5800
+#define QPNP_VBAT_COEFF_42      2620
+#define QPNP_VBAT_COEFF_43      4030
+#define QPNP_VBAT_COEFF_44      3230
+#define QPNP_VBAT_COEFF_45      3450
+#define QPNP_VBAT_COEFF_46      2120
+#define QPNP_VBAT_COEFF_47      3560
+#define QPNP_VBAT_COEFF_48      2190
+#define QPNP_VBAT_COEFF_49      4180
+#define QPNP_VBAT_COEFF_50      27800000
+#define QPNP_VBAT_COEFF_51      5110
+#define QPNP_VBAT_COEFF_52      34444000
+
+#define COMP_ID_GF 0
+#define COMP_ID_SMIC 1
+#define COMP_ID_TSMC 2
+#define COMP_ID_NUM 3
+
 /* indicates the state of BMS */
 enum {
 	IDLE_STATE,
@@ -144,7 +205,7 @@ struct bms_irq {
 };
 
 struct bms_wakeup_source {
-	struct wakeup_source	source;
+	struct wakeup_source	*source;
 	unsigned long		disabled;
 };
 
@@ -265,7 +326,12 @@ struct qpnp_bms_chip {
 	struct device			*bms_device;
 	struct cdev			bms_cdev;
 	struct qpnp_vm_bms_data		bms_data;
-	struct qpnp_vadc_chip		*vadc_dev;
+	struct iio_channel		*ref_625mv;
+	struct iio_channel		*ref_125v;
+	struct iio_channel		*vbat_sns;
+	struct iio_channel		*lr_mux1_batt_therm;
+	struct iio_channel		*die_temp;
+	struct iio_channel		*lr_mux2_batt_id;
 	struct qpnp_adc_tm_chip		*adc_tm_dev;
 	struct pmic_revid_data		*revid_data;
 	struct qpnp_adc_tm_btm_param	vbat_monitor_params;
@@ -284,6 +350,7 @@ struct qpnp_bms_chip {
 	int				reported_soc_change_sec;
 	int				reported_soc_delta;
 	int				batt_id_ohm;
+	int				fab_id;
 };
 
 static struct qpnp_bms_chip *the_chip;
@@ -313,16 +380,16 @@ static void enable_bms_irq(struct bms_irq *irq)
 static void bms_stay_awake(struct bms_wakeup_source *source)
 {
 	if (__test_and_clear_bit(0, &source->disabled)) {
-		__pm_stay_awake(&source->source);
-		pr_debug("enabled source %s\n", source->source.name);
+		__pm_stay_awake(source->source);
+		pr_debug("enabled source %s\n", source->source->name);
 	}
 }
 
 static void bms_relax(struct bms_wakeup_source *source)
 {
 	if (!__test_and_set_bit(0, &source->disabled)) {
-		__pm_relax(&source->source);
-		pr_debug("disabled source %s\n", source->source.name);
+		__pm_relax(source->source);
+		pr_debug("disabled source %s\n", source->source->name);
 	}
 }
 
@@ -994,9 +1061,9 @@ static int lookup_soc_ocv(struct qpnp_bms_chip *chip, int ocv_uv, int batt_temp)
 	int soc_ocv = 0, soc_cutoff = 0, soc_final = 0;
 	int fcc, acc, soc_uuc = 0, soc_acc = 0, iavg_ma = 0;
 
-	soc_ocv = interpolate_pc_bms(chip->batt_data->pc_temp_ocv_lut,
+	soc_ocv = interpolate_pc(chip->batt_data->pc_temp_ocv_lut,
 					batt_temp, ocv_uv / 1000);
-	soc_cutoff = interpolate_pc_bms(chip->batt_data->pc_temp_ocv_lut,
+	soc_cutoff = interpolate_pc(chip->batt_data->pc_temp_ocv_lut,
 				batt_temp, chip->dt.cfg_v_cutoff_uv / 1000);
 
 	soc_final = DIV_ROUND_CLOSEST(100 * (soc_ocv - soc_cutoff),
@@ -1015,9 +1082,9 @@ static int lookup_soc_ocv(struct qpnp_bms_chip *chip, int ocv_uv, int batt_temp)
 			else
 				iavg_ma = chip->current_now / 1000;
 
-			fcc = interpolate_fcc_bms(chip->batt_data->fcc_temp_lut,
+			fcc = interpolate_fcc(chip->batt_data->fcc_temp_lut,
 								batt_temp);
-			acc = interpolate_acc_bms(chip->batt_data->ibat_acc_lut,
+			acc = interpolate_acc(chip->batt_data->ibat_acc_lut,
 							batt_temp, iavg_ma);
 			if (acc <= 0) {
 				if (chip->last_acc)
@@ -1122,30 +1189,244 @@ static int adjust_vbatt_reading(struct qpnp_bms_chip *chip, int reading_uv)
 static int calib_vadc(struct qpnp_bms_chip *chip)
 {
 	int rc, raw_0625, raw_1250;
-	struct qpnp_vadc_result result;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, REF_625MV, &result);
-	if (rc) {
-		pr_debug("vadc read failed with rc = %d\n", rc);
+	rc = iio_read_channel_processed(chip->ref_625mv, &raw_0625);
+	if (rc < 0) {
+		pr_debug("raw_0625 channel read failed with rc = %d\n", rc);
 		return rc;
 	}
-	raw_0625 = result.adc_code;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, REF_125V, &result);
-	if (rc) {
-		pr_debug("vadc read failed with rc = %d\n", rc);
+	rc = iio_read_channel_processed(chip->ref_125v, &raw_1250);
+	if (rc < 0) {
+		pr_debug("raw_1250 channel read failed with rc = %d\n", rc);
 		return rc;
 	}
-	raw_1250 = result.adc_code;
 
-	chip->vadc_v0625 = vadc_reading_to_uv(raw_0625, false);
-	chip->vadc_v1250 = vadc_reading_to_uv(raw_1250, false);
+	chip->vadc_v0625 = raw_0625;
+	chip->vadc_v1250 = raw_1250;
 
 	pr_debug("vadc calib: 0625=%d raw (%d uv), 1250=%d raw (%d uv)\n",
 			raw_0625, chip->vadc_v0625, raw_1250, chip->vadc_v1250);
 
 	return 0;
 }
+
+static int32_t get_ocv_comp(int64_t *result,
+			struct qpnp_bms_chip *chip, int64_t die_temp)
+{
+	int64_t temp_var = 0, offset = 0;
+	int64_t old = *result;
+	int version;
+
+	version = qpnp_adc_get_revid_version(chip->dev);
+	if (version == -EINVAL)
+		return 0;
+	switch (version) {
+	case QPNP_REV_ID_8916_1_0:
+		switch (chip->fab_id) {
+		case COMP_ID_SMIC:
+			if (die_temp < 25000)
+				temp_var = QPNP_VBAT_COEFF_26;
+			else
+				temp_var = QPNP_VBAT_COEFF_27;
+			temp_var = (die_temp - 25000) * temp_var;
+			break;
+		default:
+		case COMP_ID_GF:
+			offset = QPNP_OCV_OFFSET_GF;
+			if (die_temp < 25000)
+				temp_var = QPNP_VBAT_COEFF_26;
+			else
+				temp_var = QPNP_VBAT_COEFF_27;
+			temp_var = (die_temp - 25000) * temp_var;
+			break;
+		}
+		break;
+	case QPNP_REV_ID_8916_1_1:
+		switch (chip->fab_id) {
+		/* FAB_ID is zero */
+		case COMP_ID_GF:
+			if (die_temp < 25000)
+				temp_var = QPNP_VBAT_COEFF_29;
+			else
+				temp_var = QPNP_VBAT_COEFF_30;
+			temp_var = (die_temp - 25000) * temp_var;
+			break;
+		/* FAB_ID is non-zero */
+		default:
+			if (die_temp < 25000)
+				temp_var = QPNP_VBAT_COEFF_31;
+			else
+				temp_var = (-QPNP_VBAT_COEFF_32);
+			temp_var = (die_temp - 25000) * temp_var;
+			break;
+		}
+		break;
+	case QPNP_REV_ID_8916_2_0:
+		switch (chip->fab_id) {
+		case COMP_ID_SMIC:
+			offset = (-QPNP_VBAT_COEFF_38);
+			if (die_temp < 0)
+				temp_var = die_temp * QPNP_VBAT_COEFF_36;
+			else if (die_temp > 40000)
+				temp_var = ((die_temp - 40000) *
+						(-QPNP_VBAT_COEFF_37));
+			break;
+		case COMP_ID_TSMC:
+			if (die_temp < 10000)
+				temp_var = ((die_temp - 10000) *
+						QPNP_VBAT_COEFF_41);
+			else if (die_temp > 50000)
+				temp_var = ((die_temp - 50000) *
+						(-QPNP_VBAT_COEFF_42));
+			break;
+		default:
+		case COMP_ID_GF:
+			if (die_temp < 20000)
+				temp_var = ((die_temp - 20000) *
+						QPNP_VBAT_COEFF_45);
+			else if (die_temp > 40000)
+				temp_var = ((die_temp - 40000) *
+						(-QPNP_VBAT_COEFF_46));
+			break;
+		}
+		break;
+	default:
+		temp_var = 0;
+		break;
+	}
+	temp_var = div64_s64(temp_var, QPNP_VBAT_COEFF_3);
+
+	temp_var = 1000000 + temp_var;
+
+	*result = *result * temp_var;
+
+	if (offset)
+		*result -= offset;
+
+	*result = div64_s64(*result, 1000000);
+	pr_debug("%lld compensated into %lld\n", old, *result);
+
+	return 0;
+}
+
+static int32_t get_vbat_sns_comp(int64_t *result,
+			struct qpnp_bms_chip *chip, int64_t die_temp)
+{
+	int64_t temp_var = 0, offset = 0;
+	int64_t old = *result;
+	int version;
+
+	version = qpnp_adc_get_revid_version(chip->dev);
+	if (version == -EINVAL)
+		return 0;
+
+	switch (version) {
+	case QPNP_REV_ID_8916_1_0:
+		switch (chip->fab_id) {
+		case COMP_ID_SMIC:
+			temp_var = ((die_temp - 25000) *
+			(QPNP_VBAT_COEFF_28));
+			break;
+		default:
+		case COMP_ID_GF:
+			temp_var = ((die_temp - 25000) *
+			(QPNP_VBAT_COEFF_28));
+			break;
+		}
+		break;
+	case QPNP_REV_ID_8916_1_1:
+		switch (chip->fab_id) {
+		/* FAB_ID is zero */
+		case COMP_ID_GF:
+			temp_var = ((die_temp - 25000) *
+			(QPNP_VBAT_COEFF_33));
+			break;
+		/* FAB_ID is non-zero */
+		default:
+			offset = QPNP_VBAT_COEFF_35;
+			if (die_temp > 50000) {
+				temp_var = ((die_temp - 25000) *
+				(QPNP_VBAT_COEFF_34));
+			}
+			break;
+		}
+		break;
+	case QPNP_REV_ID_8916_2_0:
+		switch (chip->fab_id) {
+		case COMP_ID_SMIC:
+			if (die_temp < 0) {
+				temp_var = (die_temp *
+					QPNP_VBAT_COEFF_39);
+			} else if (die_temp > 40000) {
+				temp_var = ((die_temp - 40000) *
+				(-QPNP_VBAT_COEFF_40));
+			}
+			break;
+		case COMP_ID_TSMC:
+			if (die_temp < 10000)
+				temp_var = ((die_temp - 10000) *
+					QPNP_VBAT_COEFF_43);
+			else if (die_temp > 50000)
+				temp_var = ((die_temp - 50000) *
+						(-QPNP_VBAT_COEFF_44));
+			break;
+		default:
+		case COMP_ID_GF:
+			if (die_temp < 20000)
+				temp_var = ((die_temp - 20000) *
+					QPNP_VBAT_COEFF_47);
+			else if (die_temp > 40000)
+				temp_var = ((die_temp - 40000) *
+						(-QPNP_VBAT_COEFF_48));
+			break;
+		}
+		break;
+	default:
+		temp_var = 0;
+		break;
+	}
+
+	temp_var = div64_s64(temp_var, QPNP_VBAT_COEFF_3);
+
+	temp_var = 1000000 + temp_var;
+
+	*result = *result * temp_var;
+
+	if (offset)
+		*result -= offset;
+
+	*result = div64_s64(*result, 1000000);
+	pr_debug("%lld compensated into %lld\n", old, *result);
+
+	return 0;
+}
+
+int32_t get_vbat_sns_comp_result(struct qpnp_bms_chip *chip,
+				int64_t *result, bool is_pon_ocv)
+{
+	int rc, die_temp_result;
+
+	rc = iio_read_channel_processed(chip->die_temp, &die_temp_result);
+	if (rc < 0) {
+		pr_err("error reading die temperature rc=%d\n", rc);
+		return rc;
+	}
+
+	pr_debug("die-temp = %d\n", die_temp_result);
+
+	if (is_pon_ocv)
+		rc = get_ocv_comp(result, chip, die_temp_result);
+	else
+		rc = get_vbat_sns_comp(result, chip,
+				die_temp_result);
+
+	if (rc < 0)
+		pr_err("Error with vbat compensation\n");
+
+	return rc;
+}
+
 
 static int convert_vbatt_raw_to_uv(struct qpnp_bms_chip *chip,
 				u16 reading, bool is_pon_ocv)
@@ -1160,7 +1441,7 @@ static int convert_vbatt_raw_to_uv(struct qpnp_bms_chip *chip,
 	pr_debug("adjusted into %lld uv\n", uv);
 
 	vbatt = uv;
-	rc = qpnp_vbat_sns_comp_result(chip->vadc_dev, &uv, is_pon_ocv);
+	rc = get_vbat_sns_comp_result(chip, &uv, is_pon_ocv);
 	if (rc) {
 		pr_debug("Vbatt compensation failed rc = %d\n", rc);
 		uv = vbatt;
@@ -1223,18 +1504,13 @@ static int read_and_update_ocv(struct qpnp_bms_chip *chip, int batt_temp,
 static int get_battery_voltage(struct qpnp_bms_chip *chip, int *result_uv)
 {
 	int rc;
-	struct qpnp_vadc_result adc_result;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, VBAT_SNS, &adc_result);
-	if (rc) {
-		pr_err("error reading adc channel = %d, rc = %d\n",
-							VBAT_SNS, rc);
+	rc = iio_read_channel_processed(chip->vbat_sns, result_uv);
+	if (rc < 0) {
+		pr_err("error reading vbat_sns channel rc = %d\n", rc);
 		return rc;
 	}
-	pr_debug("mvolts phy=%lld meas=0x%llx\n", adc_result.physical,
-						adc_result.measurement);
-	*result_uv = (int)adc_result.physical;
-
+	pr_debug("mvolts phy=%d\n", result_uv);
 	return 0;
 }
 
@@ -1259,19 +1535,12 @@ static int get_battery_status(struct qpnp_bms_chip *chip)
 static int get_batt_therm(struct qpnp_bms_chip *chip, int *batt_temp)
 {
 	int rc;
-	struct qpnp_vadc_result result;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, LR_MUX1_BATT_THERM, &result);
-	if (rc) {
-		pr_err("error reading adc channel = %d, rc = %d\n",
-					LR_MUX1_BATT_THERM, rc);
+	rc = iio_read_channel_processed(chip->lr_mux1_batt_therm, batt_temp);
+	if (rc < 0) {
+		pr_err("lr_mux1_batt_therm channel read error : rc = %d\n", rc);
 		return rc;
 	}
-	pr_debug("batt_temp phy = %lld meas = 0x%llx\n",
-			result.physical, result.measurement);
-
-	*batt_temp = (int)result.physical;
-
 	return 0;
 }
 
@@ -1290,7 +1559,7 @@ static int get_rbatt(struct qpnp_bms_chip *chip, int soc, int batt_temp)
 		return rbatt_mohm;
 	}
 
-	scalefactor = interpolate_scalingfactor_bms(
+	scalefactor = interpolate_scalingfactor(
 						chip->batt_data->rbatt_sf_lut,
 						batt_temp, soc);
 	rbatt_mohm = (rbatt_mohm * scalefactor) / 100;
@@ -1594,7 +1863,7 @@ static int report_voltage_based_soc(struct qpnp_bms_chip *chip)
 
 static int prepare_reported_soc(struct qpnp_bms_chip *chip)
 {
-	if (chip->charger_removed_since_full == false) {
+	if (!chip->charger_removed_since_full) {
 		/*
 		 * charger is not removed since full,
 		 * keep reported_soc as 100 and calculate the delta soc
@@ -1795,8 +2064,7 @@ static void btm_notify_vbat(enum qpnp_tm_state state, void *ctx)
 
 	rc = get_battery_voltage(chip, &vbat_uv);
 	if (rc) {
-		pr_err("error reading vbat_sns adc channel=%d, rc=%d\n",
-							VBAT_SNS, rc);
+		pr_err("error reading vbat_sns adc channel rc=%d\n", rc);
 		goto out;
 	}
 
@@ -1945,13 +2213,13 @@ static void low_soc_check(struct qpnp_bms_chip *chip)
 			rc = get_fifo_length(chip, S2_STATE,
 						&chip->s2_fifo_length);
 			if (rc) {
-				pr_err("Unable to get_fifo_length rc=%d", rc);
+				pr_err("Unable to get_fifo_length rc=%d\n", rc);
 				goto low_soc_exit;
 			}
 			rc = set_fifo_length(chip, S2_STATE,
 					chip->dt.cfg_low_soc_fifo_length);
 			if (rc) {
-				pr_err("Unable to set_fifo_length rc=%d", rc);
+				pr_err("Unable to set_fifo_length rc=%d\n", rc);
 				goto low_soc_exit;
 			}
 			chip->low_soc_fifo_set = true;
@@ -1964,7 +2232,7 @@ static void low_soc_check(struct qpnp_bms_chip *chip)
 			rc = set_fifo_length(chip, S2_STATE,
 						chip->s2_fifo_length);
 			if (rc) {
-				pr_err("Unable to set_fifo_length rc=%d", rc);
+				pr_err("Unable to set_fifo_length rc=%d\n", rc);
 				goto low_soc_exit;
 			}
 			chip->low_soc_fifo_set = false;
@@ -2452,7 +2720,7 @@ static void bms_new_battery_setup(struct qpnp_bms_chip *chip)
 	chip->bms_data.seq_num = chip->seq_num++;
 
 	/* signal the read thread */
-	chip->data_ready = 1;
+	chip->data_ready = true;
 	wake_up_interruptible(&chip->bms_wait_q);
 
 	/* hold a wake lock until the read thread is scheduled */
@@ -2765,7 +3033,7 @@ static irqreturn_t bms_fifo_update_done_irq_handler(int irq, void *_chip)
 	dump_bms_data(__func__, chip);
 
 	/* signal the read thread */
-	chip->data_ready = 1;
+	chip->data_ready = true;
 	wake_up_interruptible(&chip->bms_wait_q);
 
 	/* hold a wake lock until the read thread is scheduled */
@@ -2832,7 +3100,7 @@ static irqreturn_t bms_fsm_state_change_irq_handler(int irq, void *_chip)
 	dump_bms_data(__func__, chip);
 
 	/* signal the read thread */
-	chip->data_ready = 1;
+	chip->data_ready = true;
 	wake_up_interruptible(&chip->bms_wait_q);
 
 	/* hold a wake lock until the read thread is scheduled */
@@ -2909,7 +3177,7 @@ static int interpolate_current_comp(int die_temp)
 	if (die_temp == (temp_curr_comp_lut[i].temp_decideg))
 		return temp_curr_comp_lut[i].current_ma;
 
-	return linear_interpolate_bms(
+	return linear_interpolate(
 				temp_curr_comp_lut[i - 1].current_ma,
 				temp_curr_comp_lut[i - 1].temp_decideg,
 				temp_curr_comp_lut[i].current_ma,
@@ -2919,14 +3187,13 @@ static int interpolate_current_comp(int die_temp)
 
 static void adjust_pon_ocv(struct qpnp_bms_chip *chip, int batt_temp)
 {
-	int rc, current_ma, rbatt_mohm, die_temp, delta_uv, pc;
-	struct qpnp_vadc_result result;
+	int rc, current_ma, rbatt_mohm, die_temp, delta_uv, pc, result;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, DIE_TEMP, &result);
-	if (rc) {
-		pr_err("error reading adc channel=%d, rc=%d\n", DIE_TEMP, rc);
+	rc = iio_read_channel_processed(chip->die_temp, &result);
+	if (rc < 0) {
+		pr_err("error reading die_temp channel rc=%d\n", rc);
 	} else {
-		pc = interpolate_pc_bms(chip->batt_data->pc_temp_ocv_lut,
+		pc = interpolate_pc(chip->batt_data->pc_temp_ocv_lut,
 					batt_temp, chip->last_ocv_uv / 1000);
 		/*
 		 * For pc < 2, use the rbatt of pc = 2. This is to avoid
@@ -2937,7 +3204,7 @@ static void adjust_pon_ocv(struct qpnp_bms_chip *chip, int batt_temp)
 			pc = 2;
 		rbatt_mohm = get_rbatt(chip, pc, batt_temp);
 		/* convert die_temp to DECIDEGC */
-		die_temp = (int)result.physical / 100;
+		die_temp = result / 100;
 		current_ma = interpolate_current_comp(die_temp);
 		delta_uv = rbatt_mohm * current_ma;
 		pr_debug("PON OCV changed from %d to %d pc=%d rbatt=%d current_ma=%d die_temp=%d batt_temp=%d delta_uv=%d\n",
@@ -3211,7 +3478,7 @@ static ssize_t vm_bms_read(struct file *file, char __user *buf, size_t count,
 		goto fail_read;
 	}
 	pr_debug("Data copied!!\n");
-	chip->data_ready = 0;
+	chip->data_ready = false;
 
 	mutex_unlock(&chip->bms_data_mutex);
 	/* wakelock-timeout for userspace to pick up */
@@ -3271,7 +3538,7 @@ static const struct file_operations bms_fops = {
 
 static void bms_init_defaults(struct qpnp_bms_chip *chip)
 {
-	chip->data_ready = 0;
+	chip->data_ready = false;
 	chip->last_ocv_raw = OCV_UNINITIALIZED;
 	chip->battery_status = POWER_SUPPLY_STATUS_UNKNOWN;
 	chip->battery_present = -EINVAL;
@@ -3345,17 +3612,15 @@ static int bms_find_irqs(struct qpnp_bms_chip *chip, struct device_node *child)
 
 static int64_t read_battery_id_uv(struct qpnp_bms_chip *chip)
 {
-	int rc;
-	struct qpnp_vadc_result result;
+	int rc, result;
 
-	rc = qpnp_vadc_read(chip->vadc_dev, LR_MUX2_BAT_ID, &result);
-	if (rc) {
-		pr_err("error reading batt id channel = %d, rc = %d\n",
-					LR_MUX2_BAT_ID, rc);
+	rc = iio_read_channel_processed(chip->lr_mux2_batt_id, &result);
+	if (rc < 0) {
+		pr_err("error reading batt id channel rc = %d\n", rc);
 		return rc;
 	}
 
-	return result.physical;
+	return result;
 }
 
 static int show_bms_config(struct seq_file *m, void *data)
@@ -3606,21 +3871,11 @@ static int set_battery_data(struct qpnp_bms_chip *chip)
 		|| !batt_data->rbatt_sf_lut
 		|| !batt_data->ibat_acc_lut) {
 		pr_err("battery data load failed\n");
-		devm_kfree(chip->dev, batt_data->fcc_temp_lut);
-		devm_kfree(chip->dev, batt_data->pc_temp_ocv_lut);
-		devm_kfree(chip->dev, batt_data->rbatt_sf_lut);
-		devm_kfree(chip->dev, batt_data->ibat_acc_lut);
-		devm_kfree(chip->dev, batt_data);
 		return rc;
 	}
 
 	if (batt_data->pc_temp_ocv_lut == NULL) {
 		pr_err("temp ocv lut table has not been loaded\n");
-		devm_kfree(chip->dev, batt_data->fcc_temp_lut);
-		devm_kfree(chip->dev, batt_data->pc_temp_ocv_lut);
-		devm_kfree(chip->dev, batt_data->rbatt_sf_lut);
-		devm_kfree(chip->dev, batt_data->ibat_acc_lut);
-		devm_kfree(chip->dev, batt_data);
 
 		return -EINVAL;
 	}
@@ -3628,7 +3883,6 @@ static int set_battery_data(struct qpnp_bms_chip *chip)
 	/* check if ibat_acc_lut is valid */
 	if (!batt_data->ibat_acc_lut->rows) {
 		pr_info("ibat_acc_lut not present\n");
-		devm_kfree(chip->dev, batt_data->ibat_acc_lut);
 		batt_data->ibat_acc_lut = NULL;
 	}
 
@@ -3657,7 +3911,6 @@ static int parse_pdev_dt_properties(struct qpnp_bms_chip *chip,
 		pr_err("no child nodes found\n");
 		return -ENXIO;
 	}
-
 
 	for_each_available_child_of_node(pdev->dev.of_node, child) {
 		rc = of_property_read_u32(child, "reg", &base);
@@ -3814,14 +4067,63 @@ static int bms_get_adc(struct qpnp_bms_chip *chip,
 {
 	int rc = 0;
 
-	chip->vadc_dev = qpnp_get_vadc(&pdev->dev, "bms");
-	if (IS_ERR(chip->vadc_dev)) {
-		rc = PTR_ERR(chip->vadc_dev);
-		if (rc == -EPROBE_DEFER)
-			pr_err("vadc not found - defer probe rc=%d\n", rc);
-		else
-			pr_err("vadc property missing, rc=%d\n", rc);
+	chip->ref_625mv = iio_channel_get(&pdev->dev, "ref_625mv");
+	if (IS_ERR(chip->ref_625mv)) {
+		if (PTR_ERR(chip->ref_625mv) != -EPROBE_DEFER)
+			pr_err("ref_625mv unavailable %ld\n",
+				PTR_ERR(chip->ref_625mv));
+		rc = PTR_ERR(chip->ref_625mv);
+		chip->ref_625mv = NULL;
+		return rc;
+	}
 
+	chip->ref_125v  = iio_channel_get(&pdev->dev, "ref_1250v");
+	if (IS_ERR(chip->ref_125v)) {
+		if (PTR_ERR(chip->ref_125v) != -EPROBE_DEFER)
+			pr_err("ref_125v unavailable %ld\n",
+				PTR_ERR(chip->ref_125v));
+		rc = PTR_ERR(chip->ref_125v);
+		chip->ref_125v = NULL;
+		return rc;
+	}
+
+	chip->vbat_sns  = iio_channel_get(&pdev->dev, "vbat_sns");
+	if (IS_ERR(chip->vbat_sns)) {
+		if (PTR_ERR(chip->vbat_sns) != -EPROBE_DEFER)
+			pr_err("vbat_sns unavailable %ld\n",
+				PTR_ERR(chip->vbat_sns));
+		rc = PTR_ERR(chip->vbat_sns);
+		chip->vbat_sns = NULL;
+		return rc;
+	}
+
+	chip->lr_mux1_batt_therm  = iio_channel_get(&pdev->dev, "batt_therm");
+	if (IS_ERR(chip->lr_mux1_batt_therm)) {
+		if (PTR_ERR(chip->lr_mux1_batt_therm) != -EPROBE_DEFER)
+			pr_err("lr_mux1_batt_therm unavailable %ld\n",
+				PTR_ERR(chip->lr_mux1_batt_therm));
+		rc = PTR_ERR(chip->lr_mux1_batt_therm);
+		chip->lr_mux1_batt_therm = NULL;
+		return rc;
+	}
+
+	chip->die_temp  = iio_channel_get(&pdev->dev, "die_temp");
+	if (IS_ERR(chip->die_temp)) {
+		if (PTR_ERR(chip->die_temp) != -EPROBE_DEFER)
+			pr_err("die_temp unavailable %ld\n",
+				PTR_ERR(chip->die_temp));
+		rc = PTR_ERR(chip->die_temp);
+		chip->die_temp = NULL;
+		return rc;
+	}
+
+	chip->lr_mux2_batt_id  = iio_channel_get(&pdev->dev, "batt_id");
+	if (IS_ERR(chip->lr_mux2_batt_id)) {
+		if (PTR_ERR(chip->lr_mux2_batt_id) != -EPROBE_DEFER)
+			pr_err("lr_mux2_batt_id unavailable %ld\n",
+				PTR_ERR(chip->lr_mux2_batt_id));
+		rc = PTR_ERR(chip->lr_mux2_batt_id);
+		chip->lr_mux2_batt_id = NULL;
 		return rc;
 	}
 
@@ -3892,6 +4194,13 @@ static int qpnp_vm_bms_probe(struct platform_device *pdev)
 	if (!chip->regmap) {
 		dev_err(&pdev->dev, "Couldn't get parent's regmap\n");
 		return -EINVAL;
+	}
+
+	rc = regmap_read(chip->regmap,
+		VADC1_LC_USR_BASE + INT_TEST_VAL_OFFSET, &chip->fab_id);
+	if (rc) {
+		pr_err("read failed rc=%d\n", rc);
+		return rc;
 	}
 
 	rc = bms_get_adc(chip, pdev);
@@ -3976,9 +4285,12 @@ static int qpnp_vm_bms_probe(struct platform_device *pdev)
 		goto fail_init;
 	}
 
-	wakeup_source_init(&chip->vbms_lv_wake_source.source, "vbms_lv_wake");
-	wakeup_source_init(&chip->vbms_cv_wake_source.source, "vbms_cv_wake");
-	wakeup_source_init(&chip->vbms_soc_wake_source.source, "vbms_soc_wake");
+	chip->vbms_lv_wake_source.source = wakeup_source_register(NULL,
+							"vbms_lv_wake");
+	chip->vbms_cv_wake_source.source = wakeup_source_register(NULL,
+							"vbms_cv_wake");
+	chip->vbms_soc_wake_source.source = wakeup_source_register(NULL,
+							"vbms_soc_wake");
 	INIT_DELAYED_WORK(&chip->monitor_soc_work, monitor_soc_work);
 
 	bms_init_defaults(chip);
@@ -4033,6 +4345,7 @@ static int qpnp_vm_bms_probe(struct platform_device *pdev)
 	bms_psy_cfg.num_supplicants = ARRAY_SIZE(qpnp_vm_bms_supplicants);
 	bms_psy_cfg.drv_data = chip;
 	bms_psy_cfg.of_node = NULL;
+	bms_psy_cfg.fwnode = NULL;
 
 	chip->bms_psy = devm_power_supply_register(chip->dev,
 					&chip->bms_psy_d,
@@ -4051,8 +4364,7 @@ static int qpnp_vm_bms_probe(struct platform_device *pdev)
 
 	rc = get_battery_voltage(chip, &vbatt);
 	if (rc) {
-		pr_err("error reading vbat_sns adc channel=%d, rc=%d\n",
-							VBAT_SNS, rc);
+		pr_err("error reading vbat_sns adc channel, rc=%d\n", rc);
 		goto fail_get_vtg;
 	}
 
@@ -4083,7 +4395,6 @@ static int qpnp_vm_bms_probe(struct platform_device *pdev)
 	}
 
 	schedule_delayed_work(&chip->monitor_soc_work, 0);
-
 	pr_info("probe success: soc=%d vbatt=%d ocv=%d warm_reset=%d\n",
 					get_prop_bms_capacity(chip), vbatt,
 					chip->last_ocv_uv, chip->warm_reset);
@@ -4101,9 +4412,9 @@ fail_bms_device:
 fail_irq:
 	reset_vbat_monitoring(chip);
 fail_setup:
-	wakeup_source_trash(&chip->vbms_lv_wake_source.source);
-	wakeup_source_trash(&chip->vbms_cv_wake_source.source);
-	wakeup_source_trash(&chip->vbms_soc_wake_source.source);
+	wakeup_source_unregister(chip->vbms_lv_wake_source.source);
+	wakeup_source_unregister(chip->vbms_cv_wake_source.source);
+	wakeup_source_unregister(chip->vbms_soc_wake_source.source);
 fail_init:
 	mutex_destroy(&chip->bms_data_mutex);
 	mutex_destroy(&chip->last_soc_mutex);
@@ -4124,9 +4435,9 @@ static int qpnp_vm_bms_remove(struct platform_device *pdev)
 	cdev_del(&chip->bms_cdev);
 	unregister_chrdev_region(chip->dev_no, 1);
 	reset_vbat_monitoring(chip);
-	wakeup_source_trash(&chip->vbms_lv_wake_source.source);
-	wakeup_source_trash(&chip->vbms_cv_wake_source.source);
-	wakeup_source_trash(&chip->vbms_soc_wake_source.source);
+	wakeup_source_unregister(chip->vbms_lv_wake_source.source);
+	wakeup_source_unregister(chip->vbms_cv_wake_source.source);
+	wakeup_source_unregister(chip->vbms_soc_wake_source.source);
 	mutex_destroy(&chip->bms_data_mutex);
 	mutex_destroy(&chip->last_soc_mutex);
 	mutex_destroy(&chip->state_change_mutex);
@@ -4214,7 +4525,7 @@ static void process_resume_data(struct qpnp_bms_chip *chip)
 		chip->bms_data.seq_num = chip->seq_num++;
 		dump_bms_data(__func__, chip);
 
-		chip->data_ready = 1;
+		chip->data_ready = true;
 		wake_up_interruptible(&chip->bms_wait_q);
 		if (chip->bms_dev_open)
 			pm_stay_awake(chip->dev);
@@ -4332,7 +4643,6 @@ static struct platform_driver qpnp_vm_bms_driver = {
 	.remove		= qpnp_vm_bms_remove,
 	.driver		= {
 		.name		= QPNP_VM_BMS_DEV_NAME,
-		.owner		= THIS_MODULE,
 		.of_match_table	= qpnp_vm_bms_match_table,
 		.pm		= &qpnp_vm_bms_pm_ops,
 	},

@@ -1,19 +1,16 @@
-/* Copyright (c) 2017-18 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
  */
 
 #ifndef __MINIDUMP_H
 #define __MINIDUMP_H
 
 #define MAX_NAME_LENGTH		12
+
+/* default value for clients not using any id */
+#define MINIDUMP_DEFAULT_ID	UINT_MAX
+
 /* md_region -  Minidump table entry
  * @name:	Entry name, Minidump will dump binary with this name.
  * @id:		Entry ID, used only for SDI dumps.
@@ -38,6 +35,7 @@ struct md_region {
  *	Negetive error number on failures.
  */
 extern int msm_minidump_add_region(const struct md_region *entry);
+extern int msm_minidump_remove_region(const struct md_region *entry);
 /*
  * Update registered region address in Minidump table.
  * It does not hold any locks, so strictly serialize the region updates.
@@ -54,7 +52,18 @@ static inline int msm_minidump_add_region(const struct md_region *entry)
 	/* Return quietly, if minidump is not supported */
 	return 0;
 }
+static inline int msm_minidump_remove_region(const struct md_region *entry)
+{
+	return 0;
+}
 static inline bool msm_minidump_enabled(void) { return false; }
 static inline void dump_stack_minidump(u64 sp) {}
+#endif
+
+#ifdef CONFIG_QCOM_DYN_MINIDUMP_STACK
+/* Update current stack of this cpu in Minidump table. */
+extern void update_md_current_stack(void *data);
+#else
+static inline void update_md_current_stack(void *data) {}
 #endif
 #endif

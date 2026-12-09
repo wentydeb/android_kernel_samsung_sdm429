@@ -1,4 +1,5 @@
-/* Copyright (c) 2015-2019, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -24,7 +25,7 @@
 #include <media/videobuf2-core.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/msm_jpeg_dma.h>
-#include <linux/clk/msm-clk.h>
+#include <linux/clk/qcom.h>
 
 #include "msm_jpeg_dma_dev.h"
 #include "msm_jpeg_dma_hw.h"
@@ -935,6 +936,7 @@ static int msm_jpegdma_streamoff(struct file *file,
 {
 	struct jpegdma_ctx *ctx = msm_jpegdma_ctx_from_fh(fh);
 	int ret;
+
 	mutex_lock(&ctx->lock);
 	ret = v4l2_m2m_streamoff(file, ctx->m2m_ctx, buf_type);
 	if (ret < 0)
@@ -1492,7 +1494,6 @@ static struct platform_driver jpegdma_driver = {
 	.remove = jpegdma_device_remove,
 	.driver = {
 		.name = MSM_JPEGDMA_DRV_NAME,
-		.owner = THIS_MODULE,
 		.of_match_table = msm_jpegdma_dt_match,
 		.suppress_bind_attrs = true,
 	},

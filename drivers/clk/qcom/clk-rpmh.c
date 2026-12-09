@@ -1,69 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
 
-#define pr_fmt(fmt) "clk: %s: " fmt, __func__
-
-#include <linux/kernel.h>
+#include <linux/clk-provider.h>
 #include <linux/err.h>
-#include <linux/platform_device.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
-#include <linux/clk.h>
-#include <linux/clk-provider.h>
-#include <linux/regmap.h>
+#include <linux/platform_device.h>
 #include <soc/qcom/cmd-db.h>
 #include <soc/qcom/rpmh.h>
+
 #include <dt-bindings/clock/qcom,rpmh.h>
 
-#include "common.h"
-#include "clk-regmap.h"
+#define CLK_RPMH_ARC_EN_OFFSET		0
+#define CLK_RPMH_VRM_EN_OFFSET		4
 
-#define CLK_RPMH_ARC_EN_OFFSET 0
-#define CLK_RPMH_VRM_EN_OFFSET 4
-#define CLK_RPMH_VRM_OFF_VAL 0
-#define CLK_RPMH_VRM_ON_VAL 1
-#define CLK_RPMH_APPS_RSC_AO_STATE_MASK (BIT(RPMH_WAKE_ONLY_STATE) | \
-					 BIT(RPMH_ACTIVE_ONLY_STATE))
-#define CLK_RPMH_APPS_RSC_STATE_MASK (BIT(RPMH_WAKE_ONLY_STATE) | \
-				      BIT(RPMH_ACTIVE_ONLY_STATE) | \
-				      BIT(RPMH_SLEEP_STATE))
-
+/**
+ * struct clk_rpmh - individual rpmh clock data structure
+ * @hw:			handle between common and hardware-specific interfaces
+ * @res_name:		resource name for the rpmh clock
+ * @div:		clock divider to compute the clock rate
+ * @res_addr:		base address of the rpmh resource within the RPMh
+ * @res_on_val:		rpmh clock enable value
+ * @state:		rpmh clock requested state
+ * @aggr_state:		rpmh clock aggregated state
+ * @last_sent_aggr_state: rpmh clock last aggr state sent to RPMh
+ * @valid_state_mask:	mask to determine the state of the rpmh clock
+ * @dev:		device to which it is attached
+ * @peer:		pointer to the clock rpmh sibling
+ */
 struct clk_rpmh {
+	struct clk_hw hw;
 	const char *res_name;
+	u8 div;
+	bool optional;
 	u32 res_addr;
-	u32 res_en_offset;
 	u32 res_on_val;
-	u32 res_off_val;
 	u32 state;
 	u32 aggr_state;
 	u32 last_sent_aggr_state;
 	u32 valid_state_mask;
-	struct rsc_type *rsc;
-	unsigned long rate;
+	struct device *dev;
 	struct clk_rpmh *peer;
-	struct clk_hw hw;
-};
-
-struct rsc_type {
-	struct rpmh_client *rpmh_client;
-	const char *mbox_name;
-	const bool use_awake_state;
-};
-
-struct rpmh_cc {
-	struct clk_onecell_data data;
-	struct clk *clks[];
 };
 
 struct clk_rpmh_desc {
@@ -73,59 +54,59 @@ struct clk_rpmh_desc {
 
 static DEFINE_MUTEX(rpmh_clk_lock);
 
-#define __DEFINE_CLK_RPMH(_platform, _name, _name_active, _res_name, \
-			  _res_en_offset, _res_on, _res_off, _rsc_id, _rate, \
-			  _state_mask, _state_on_mask)			      \
-	static struct clk_rpmh _platform##_##_name_active;		      \
-	static struct clk_rpmh _platform##_##_name = {			      \
-		.res_name = _res_name,					      \
-		.res_en_offset = _res_en_offset,			      \
-		.res_on_val = _res_on,					      \
-		.res_off_val = _res_off,				      \
-		.rsc = _rsc_id,						      \
-		.rate = _rate,						      \
-		.peer = &_platform##_##_name_active,			      \
-		.valid_state_mask = _state_mask,			      \
-		.hw.init = &(struct clk_init_data){			      \
-			.ops = &clk_rpmh_ops,			              \
-			.name = #_name,					      \
-		},							      \
-	};								      \
-	static struct clk_rpmh _platform##_##_name_active = {		      \
-		.res_name = _res_name,					      \
-		.res_en_offset = _res_en_offset,			      \
-		.res_on_val = _res_on,					      \
-		.res_off_val = _res_off,				      \
-		.rsc = _rsc_id,						      \
-		.rate = _rate,						      \
-		.peer = &_platform##_##_name,				      \
-		.valid_state_mask = _state_on_mask,			      \
-		.hw.init = &(struct clk_init_data){			      \
-			.ops = &clk_rpmh_ops,				      \
-			.name = #_name_active,				      \
-		},							      \
+#define __DEFINE_CLK_RPMH(_platform, _name, _name_active, _res_name,	\
+			  _res_en_offset, _res_on, _div, _optional)	\
+	static struct clk_rpmh _platform##_##_name_active;		\
+	static struct clk_rpmh _platform##_##_name = {			\
+		.res_name = _res_name,					\
+		.res_addr = _res_en_offset,				\
+		.res_on_val = _res_on,					\
+		.div = _div,						\
+		.optional = _optional,					\
+		.peer = &_platform##_##_name_active,			\
+		.valid_state_mask = (BIT(RPMH_WAKE_ONLY_STATE) |	\
+				      BIT(RPMH_ACTIVE_ONLY_STATE) |	\
+				      BIT(RPMH_SLEEP_STATE)),		\
+		.hw.init = &(struct clk_init_data){			\
+			.ops = &clk_rpmh_ops,				\
+			.name = #_name,					\
+			.parent_names = (const char *[]){ "xo_board" },	\
+			.num_parents = 1,				\
+		},							\
+	};								\
+	static struct clk_rpmh _platform##_##_name_active = {		\
+		.res_name = _res_name,					\
+		.res_addr = _res_en_offset,				\
+		.res_on_val = _res_on,					\
+		.div = _div,						\
+		.optional = _optional,					\
+		.peer = &_platform##_##_name,				\
+		.valid_state_mask = (BIT(RPMH_WAKE_ONLY_STATE) |	\
+					BIT(RPMH_ACTIVE_ONLY_STATE)),	\
+		.hw.init = &(struct clk_init_data){			\
+			.ops = &clk_rpmh_ops,				\
+			.name = #_name_active,				\
+			.parent_names = (const char *[]){ "xo_board" },	\
+			.num_parents = 1,				\
+		},							\
 	}
 
-#define DEFINE_CLK_RPMH_ARC(_platform, _name, _name_active, _res_name, \
-			    _res_on, _res_off, _rsc_id, _rate, _state_mask, \
-			    _state_on_mask)				\
+#define DEFINE_CLK_RPMH_ARC(_platform, _name, _name_active, _res_name,	\
+			    _res_on, _div)				\
 	__DEFINE_CLK_RPMH(_platform, _name, _name_active, _res_name,	\
-			  CLK_RPMH_ARC_EN_OFFSET, _res_on, _res_off, _rsc_id, \
-			  _rate, _state_mask, _state_on_mask)
+			  CLK_RPMH_ARC_EN_OFFSET, _res_on, _div, false)
 
 #define DEFINE_CLK_RPMH_VRM(_platform, _name, _name_active, _res_name,	\
-			    _rsc_id, _rate, _state_mask, _state_on_mask) \
+				_div)					\
 	__DEFINE_CLK_RPMH(_platform, _name, _name_active, _res_name,	\
-			  CLK_RPMH_VRM_EN_OFFSET, CLK_RPMH_VRM_ON_VAL,	\
-			  CLK_RPMH_VRM_OFF_VAL, _rsc_id, _rate, _state_mask, \
-			  _state_on_mask)
+			  CLK_RPMH_VRM_EN_OFFSET, 1, _div, false)
 
-#define DEFINE_RSC_TYPE(name, mbox_id, awake_state)	\
-	static struct rsc_type name = {			\
-		.rpmh_client = NULL,			\
-		.mbox_name = mbox_id,			\
-		.use_awake_state = awake_state,		\
-	}
+#define DEFINE_CLK_RPMH_VRM_OPT(_platform, _name, _name_active,		\
+			_res_name, _div)				\
+	__DEFINE_CLK_RPMH(_platform, _name, _name_active, _res_name,	\
+			  CLK_RPMH_VRM_EN_OFFSET, 1, _div, true)
+
+
 
 static inline struct clk_rpmh *to_clk_rpmh(struct clk_hw *_hw)
 {
@@ -134,62 +115,34 @@ static inline struct clk_rpmh *to_clk_rpmh(struct clk_hw *_hw)
 
 static inline bool has_state_changed(struct clk_rpmh *c, u32 state)
 {
-	return ((c->last_sent_aggr_state & BIT(state))
-		!= (c->aggr_state & BIT(state)));
+	return (c->last_sent_aggr_state & BIT(state))
+		!= (c->aggr_state & BIT(state));
 }
 
 static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 {
 	struct tcs_cmd cmd = { 0 };
-	int ret = 0;
+	u32 cmd_state, on_val;
+	enum rpmh_state state = RPMH_SLEEP_STATE;
+	int ret;
 
-	cmd.addr = c->res_addr + c->res_en_offset;
+	cmd.addr = c->res_addr;
+	cmd_state = c->aggr_state;
+	on_val = c->res_on_val;
 
-	if (has_state_changed(c, RPMH_SLEEP_STATE)) {
-		cmd.data = (c->aggr_state >> RPMH_SLEEP_STATE) & 1
-			? c->res_on_val : c->res_off_val;
-		ret = rpmh_write_async(c->rsc->rpmh_client, RPMH_SLEEP_STATE,
-				       &cmd, 1);
-		if (ret) {
-			pr_err("rpmh_write_async(%s, state=%d) failed (%d)\n",
-			       c->res_name, RPMH_SLEEP_STATE, ret);
-			return ret;
-		}
-	}
+	for (; state <= RPMH_ACTIVE_ONLY_STATE; state++) {
+		if (has_state_changed(c, state)) {
+			if (cmd_state & BIT(state))
+				cmd.data = on_val;
 
-	if (has_state_changed(c, RPMH_WAKE_ONLY_STATE)) {
-		cmd.data = (c->aggr_state >> RPMH_WAKE_ONLY_STATE) & 1
-			? c->res_on_val : c->res_off_val;
-		ret = rpmh_write_async(c->rsc->rpmh_client,
-				       RPMH_WAKE_ONLY_STATE, &cmd, 1);
-		if (ret) {
-			pr_err("rpmh_write_async(%s, state=%d) failed (%d)\n",
-			       c->res_name, RPMH_WAKE_ONLY_STATE, ret);
-			return ret;
-		}
-	}
-
-	if (has_state_changed(c, RPMH_ACTIVE_ONLY_STATE)) {
-		cmd.data = (c->aggr_state >> RPMH_ACTIVE_ONLY_STATE) & 1
-			? c->res_on_val : c->res_off_val;
-		ret = rpmh_write(c->rsc->rpmh_client, RPMH_ACTIVE_ONLY_STATE,
-				 &cmd, 1);
-		if (ret) {
-			pr_err("rpmh_write(%s, state=%d) failed (%d)\n",
-			       c->res_name, RPMH_ACTIVE_ONLY_STATE, ret);
-			return ret;
-		}
-	}
-
-	if (has_state_changed(c, RPMH_AWAKE_STATE)) {
-		cmd.data = (c->aggr_state >> RPMH_AWAKE_STATE) & 1
-			? c->res_on_val : c->res_off_val;
-		ret = rpmh_write(c->rsc->rpmh_client, RPMH_AWAKE_STATE,
-				 &cmd, 1);
-		if (ret) {
-			pr_err("rpmh_write(%s, state=%d) failed (%d)\n",
-			       c->res_name, RPMH_AWAKE_STATE, ret);
-			return ret;
+			ret = rpmh_write_async(c->dev, state, &cmd, 1);
+			if (ret) {
+				dev_err(c->dev, "set %s state of %s failed: (%d)\n",
+					!state ? "sleep" :
+					state == RPMH_WAKE_ONLY_STATE	?
+					"wake" : "active", c->res_name, ret);
+				return ret;
+			}
 		}
 	}
 
@@ -199,12 +152,34 @@ static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 	return 0;
 }
 
-static void clk_rpmh_aggregate_state(struct clk_rpmh *c, bool enable)
+/*
+ * Update state and aggregate state values based on enable value.
+ */
+static int clk_rpmh_aggregate_state_send_command(struct clk_rpmh *c,
+						bool enable)
 {
-	/* Update state and aggregate state values based on enable value. */
+	int ret;
+
+	/* Nothing required to be done if already off or on */
+	if (enable == c->state)
+		return 0;
+
 	c->state = enable ? c->valid_state_mask : 0;
 	c->aggr_state = c->state | c->peer->state;
 	c->peer->aggr_state = c->aggr_state;
+
+	ret = clk_rpmh_send_aggregate_command(c);
+	if (!ret)
+		return 0;
+
+	if (ret && enable)
+		c->state = 0;
+	else if (ret)
+		c->state = c->valid_state_mask;
+
+	WARN(1, "clk: %s failed to %s\n", c->res_name,
+	     enable ? "enable" : "disable");
+	return ret;
 }
 
 static int clk_rpmh_prepare(struct clk_hw *hw)
@@ -213,56 +188,30 @@ static int clk_rpmh_prepare(struct clk_hw *hw)
 	int ret = 0;
 
 	mutex_lock(&rpmh_clk_lock);
-
-	if (c->state)
-		goto out;
-
-	clk_rpmh_aggregate_state(c, true);
-
-	ret = clk_rpmh_send_aggregate_command(c);
-
-	if (ret)
-		c->state = 0;
-
-out:
+	ret = clk_rpmh_aggregate_state_send_command(c, true);
 	mutex_unlock(&rpmh_clk_lock);
+
 	return ret;
 };
 
 static void clk_rpmh_unprepare(struct clk_hw *hw)
 {
 	struct clk_rpmh *c = to_clk_rpmh(hw);
-	int ret = 0;
 
 	mutex_lock(&rpmh_clk_lock);
-
-	if (!c->state)
-		goto out;
-
-	clk_rpmh_aggregate_state(c, false);
-
-	ret = clk_rpmh_send_aggregate_command(c);
-
-	if (ret) {
-		c->state = c->valid_state_mask;
-		WARN(1, "clk: %s failed to disable\n", c->res_name);
-	}
-
-out:
+	clk_rpmh_aggregate_state_send_command(c, false);
 	mutex_unlock(&rpmh_clk_lock);
-	return;
 };
 
 static unsigned long clk_rpmh_recalc_rate(struct clk_hw *hw,
-					  unsigned long parent_rate)
+					unsigned long prate)
 {
 	struct clk_rpmh *r = to_clk_rpmh(hw);
 
 	/*
-	 * RPMh clocks have a fixed rate. Return static rate set
-	 * at init time.
+	 * RPMh clocks have a fixed rate. Return static rate.
 	 */
-	return r->rate;
+	return prate / r->div;
 }
 
 static const struct clk_ops clk_rpmh_ops = {
@@ -271,29 +220,13 @@ static const struct clk_ops clk_rpmh_ops = {
 	.recalc_rate	= clk_rpmh_recalc_rate,
 };
 
-/* Use awake state instead of active-only on RSCs that do not have an AMC. */
-DEFINE_RSC_TYPE(apps_rsc, "apps", false);
-DEFINE_RSC_TYPE(disp_rsc, "display", true);
-
 /* Resource name must match resource id present in cmd-db. */
-DEFINE_CLK_RPMH_ARC(sdm845, bi_tcxo, bi_tcxo_ao, "xo.lvl", 0x3, 0x0,
-		    &apps_rsc, 19200000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
-DEFINE_CLK_RPMH_VRM(sdm845, ln_bb_clk2, ln_bb_clk2_ao, "lnbclka2", &apps_rsc,
-		    19200000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
-DEFINE_CLK_RPMH_VRM(sdm845, ln_bb_clk3, ln_bb_clk3_ao, "lnbclka3", &apps_rsc,
-		    19200000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
-DEFINE_CLK_RPMH_VRM(sdm845, rf_clk1, rf_clk1_ao, "rfclka1", &apps_rsc,
-		    38400000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
-DEFINE_CLK_RPMH_VRM(sdm845, rf_clk2, rf_clk2_ao, "rfclka2", &apps_rsc,
-		    38400000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
-DEFINE_CLK_RPMH_VRM(sdm845, rf_clk3, rf_clk3_ao, "rfclka3", &apps_rsc,
-		    38400000, CLK_RPMH_APPS_RSC_STATE_MASK,
-		    CLK_RPMH_APPS_RSC_AO_STATE_MASK);
+DEFINE_CLK_RPMH_ARC(sdm845, bi_tcxo, bi_tcxo_ao, "xo.lvl", 0x3, 2);
+DEFINE_CLK_RPMH_VRM(sdm845, ln_bb_clk2, ln_bb_clk2_ao, "lnbclka2", 2);
+DEFINE_CLK_RPMH_VRM(sdm845, ln_bb_clk3, ln_bb_clk3_ao, "lnbclka3", 2);
+DEFINE_CLK_RPMH_VRM(sdm845, rf_clk1, rf_clk1_ao, "rfclka1", 1);
+DEFINE_CLK_RPMH_VRM(sdm845, rf_clk2, rf_clk2_ao, "rfclka2", 1);
+DEFINE_CLK_RPMH_VRM(sdm845, rf_clk3, rf_clk3_ao, "rfclka3", 1);
 
 static struct clk_hw *sdm845_rpmh_clocks[] = {
 	[RPMH_CXO_CLK]		= &sdm845_bi_tcxo.hw,
@@ -315,175 +248,199 @@ static const struct clk_rpmh_desc clk_rpmh_sdm845 = {
 	.num_clks = ARRAY_SIZE(sdm845_rpmh_clocks),
 };
 
-static const struct of_device_id clk_rpmh_match_table[] = {
-	{ .compatible = "qcom,rpmh-clk-sdm845", .data = &clk_rpmh_sdm845},
-	{ .compatible = "qcom,rpmh-clk-sdm670", .data = &clk_rpmh_sdm845},
-	{ .compatible = "qcom,rpmh-clk-sdxpoorwills", .data = &clk_rpmh_sdm845},
-	{ }
+DEFINE_CLK_RPMH_ARC(kona, bi_tcxo, bi_tcxo_ao, "xo.lvl", 0x3, 2);
+DEFINE_CLK_RPMH_VRM(kona, ln_bb_clk1, ln_bb_clk1_ao, "lnbclka1", 2);
+DEFINE_CLK_RPMH_VRM(kona, ln_bb_clk2, ln_bb_clk2_ao, "lnbclka2", 2);
+DEFINE_CLK_RPMH_VRM(kona, ln_bb_clk3, ln_bb_clk3_ao, "lnbclka3", 2);
+DEFINE_CLK_RPMH_VRM(kona, rf_clk1, rf_clk1_ao, "rfclka1", 1);
+DEFINE_CLK_RPMH_VRM(kona, rf_clk3, rf_clk3_ao, "rfclka3", 1);
+DEFINE_CLK_RPMH_VRM_OPT(kona, rf_clkd3, rf_clkd3_ao, "rfclkd3", 1);
+DEFINE_CLK_RPMH_VRM_OPT(kona, rf_clkd4, rf_clkd4_ao, "rfclkd4", 1);
+
+static struct clk_hw *kona_rpmh_clocks[] = {
+	[RPMH_CXO_CLK]		= &kona_bi_tcxo.hw,
+	[RPMH_CXO_CLK_A]	= &kona_bi_tcxo_ao.hw,
+	[RPMH_LN_BB_CLK1]	= &kona_ln_bb_clk1.hw,
+	[RPMH_LN_BB_CLK1_A]	= &kona_ln_bb_clk1_ao.hw,
+	[RPMH_LN_BB_CLK2]	= &kona_ln_bb_clk2.hw,
+	[RPMH_LN_BB_CLK2_A]	= &kona_ln_bb_clk2_ao.hw,
+	[RPMH_LN_BB_CLK3]	= &kona_ln_bb_clk3.hw,
+	[RPMH_LN_BB_CLK3_A]	= &kona_ln_bb_clk3_ao.hw,
+	[RPMH_RF_CLK1]		= &kona_rf_clk1.hw,
+	[RPMH_RF_CLK1_A]	= &kona_rf_clk1_ao.hw,
+	[RPMH_RF_CLK3]		= &kona_rf_clk3.hw,
+	[RPMH_RF_CLK3_A]	= &kona_rf_clk3_ao.hw,
+	[RPMH_RF_CLKD3]		= &kona_rf_clkd3.hw,
+	[RPMH_RF_CLKD3_A]	= &kona_rf_clkd3_ao.hw,
+	[RPMH_RF_CLKD4]		= &kona_rf_clkd4.hw,
+	[RPMH_RF_CLKD4_A]	= &kona_rf_clkd4_ao.hw,
 };
-MODULE_DEVICE_TABLE(of, clk_rpmh_match_table);
 
-static void clk_rpmh_sdm670_fixup(void)
+static const struct clk_rpmh_desc clk_rpmh_kona = {
+	.clks = kona_rpmh_clocks,
+	.num_clks = ARRAY_SIZE(kona_rpmh_clocks),
+};
+
+DEFINE_CLK_RPMH_ARC(lito, bi_tcxo, bi_tcxo_ao, "xo.lvl", 0x3, 2);
+DEFINE_CLK_RPMH_VRM(lito, ln_bb_clk2, ln_bb_clk2_ao, "lnbclka2", 2);
+DEFINE_CLK_RPMH_VRM(lito, ln_bb_clk3, ln_bb_clk3_ao, "lnbclka3", 2);
+DEFINE_CLK_RPMH_VRM(lito, rf_clk1, rf_clk1_ao, "rfclkd1", 1);
+DEFINE_CLK_RPMH_VRM(lito, rf_clk2, rf_clk2_ao, "rfclkd2", 1);
+DEFINE_CLK_RPMH_VRM(lito, rf_clk3, rf_clk3_ao, "rfclkd3", 1);
+DEFINE_CLK_RPMH_VRM(lito, rf_clk4, rf_clk4_ao, "rfclkd4", 1);
+
+static struct clk_hw *lito_rpmh_clocks[] = {
+	[RPMH_CXO_CLK]		= &lito_bi_tcxo.hw,
+	[RPMH_CXO_CLK_A]	= &lito_bi_tcxo_ao.hw,
+	[RPMH_LN_BB_CLK2]	= &lito_ln_bb_clk2.hw,
+	[RPMH_LN_BB_CLK2_A]	= &lito_ln_bb_clk2_ao.hw,
+	[RPMH_LN_BB_CLK3]	= &lito_ln_bb_clk3.hw,
+	[RPMH_LN_BB_CLK3_A]	= &lito_ln_bb_clk3_ao.hw,
+	[RPMH_RF_CLK1]		= &lito_rf_clk1.hw,
+	[RPMH_RF_CLK1_A]	= &lito_rf_clk1_ao.hw,
+	[RPMH_RF_CLK2]		= &lito_rf_clk2.hw,
+	[RPMH_RF_CLK2_A]	= &lito_rf_clk2_ao.hw,
+	[RPMH_RF_CLK3]		= &lito_rf_clk3.hw,
+	[RPMH_RF_CLK3_A]	= &lito_rf_clk3_ao.hw,
+	[RPMH_RF_CLK4]		= &lito_rf_clk4.hw,
+	[RPMH_RF_CLK4_A]	= &lito_rf_clk4_ao.hw,
+};
+
+static const struct clk_rpmh_desc clk_rpmh_lito = {
+	.clks = lito_rpmh_clocks,
+	.num_clks = ARRAY_SIZE(lito_rpmh_clocks),
+};
+
+DEFINE_CLK_RPMH_ARC(lagoon, bi_tcxo, bi_tcxo_ao, "xo.lvl", 0x3, 4);
+DEFINE_CLK_RPMH_ARC(lagoon, qlink, qlink_ao, "qphy.lvl", 0x1, 4);
+DEFINE_CLK_RPMH_VRM(lagoon, ln_bb_clk2, ln_bb_clk2_ao, "lnbclkg2", 4);
+DEFINE_CLK_RPMH_VRM(lagoon, ln_bb_clk3, ln_bb_clk3_ao, "lnbclkg3", 4);
+
+static struct clk_hw *lagoon_rpmh_clocks[] = {
+	[RPMH_CXO_CLK]		= &lagoon_bi_tcxo.hw,
+	[RPMH_CXO_CLK_A]	= &lagoon_bi_tcxo_ao.hw,
+	[RPMH_LN_BB_CLK2]	= &lagoon_ln_bb_clk2.hw,
+	[RPMH_LN_BB_CLK2_A]	= &lagoon_ln_bb_clk2_ao.hw,
+	[RPMH_LN_BB_CLK3]	= &lagoon_ln_bb_clk3.hw,
+	[RPMH_LN_BB_CLK3_A]	= &lagoon_ln_bb_clk3_ao.hw,
+	[RPMH_QLINK_CLK]	= &lagoon_qlink.hw,
+	[RPMH_QLINK_CLK_A]	= &lagoon_qlink_ao.hw,
+};
+
+static const struct clk_rpmh_desc clk_rpmh_lagoon = {
+	.clks = lagoon_rpmh_clocks,
+	.num_clks = ARRAY_SIZE(lagoon_rpmh_clocks),
+};
+
+DEFINE_CLK_RPMH_VRM(lito, rf_clk5, rf_clk5_ao, "rfclkd5", 1);
+DEFINE_CLK_RPMH_VRM(lito, ln_bb3, ln_bb3_ao, "lnbclkd3", 1);
+
+static struct clk_hw *litomagnus_rpmh_clocks[] = {
+	[RPMH_CXO_CLK]		= &lito_bi_tcxo.hw,
+	[RPMH_CXO_CLK_A]	= &lito_bi_tcxo_ao.hw,
+	[RPMH_LN_BB_CLK2]	= &lito_ln_bb_clk2.hw,
+	[RPMH_LN_BB_CLK2_A]	= &lito_ln_bb_clk2_ao.hw,
+	[RPMH_LN_BB_CLK3]	= &lito_ln_bb_clk3.hw,
+	[RPMH_LN_BB_CLK3_A]	= &lito_ln_bb_clk3_ao.hw,
+	[RPMH_RF_CLK1]		= &lito_rf_clk1.hw,
+	[RPMH_RF_CLK1_A]	= &lito_rf_clk1_ao.hw,
+	[RPMH_RF_CLK2]		= &lito_rf_clk2.hw,
+	[RPMH_RF_CLK2_A]	= &lito_rf_clk2_ao.hw,
+	[RPMH_RF_CLK5]		= &lito_rf_clk5.hw,
+	[RPMH_RF_CLK5_A]	= &lito_rf_clk5_ao.hw,
+	[RPMH_LN_BB3]		= &lito_ln_bb3.hw,
+	[RPMH_LN_BB3_A]		= &lito_ln_bb3_ao.hw,
+};
+
+static const struct clk_rpmh_desc clk_rpmh_litomagnus = {
+	.clks = litomagnus_rpmh_clocks,
+	.num_clks = ARRAY_SIZE(litomagnus_rpmh_clocks),
+};
+
+static struct clk_hw *of_clk_rpmh_hw_get(struct of_phandle_args *clkspec,
+					 void *data)
 {
-	sdm845_rpmh_clocks[RPMH_RF_CLK3] = NULL;
-	sdm845_rpmh_clocks[RPMH_RF_CLK3_A] = NULL;
-}
+	struct clk_rpmh_desc *rpmh = data;
+	unsigned int idx = clkspec->args[0];
+	struct clk_rpmh *c;
 
-static void clk_rpmh_sdxpoorwills_fixup(void)
-{
-	sdm845_rpmh_clocks[RPMH_LN_BB_CLK2] = NULL;
-	sdm845_rpmh_clocks[RPMH_LN_BB_CLK2_A] = NULL;
-	sdm845_rpmh_clocks[RPMH_LN_BB_CLK3] = NULL;
-	sdm845_rpmh_clocks[RPMH_LN_BB_CLK3_A] = NULL;
-	sdm845_rpmh_clocks[RPMH_RF_CLK2] = NULL;
-	sdm845_rpmh_clocks[RPMH_RF_CLK2_A] = NULL;
-	sdm845_rpmh_clocks[RPMH_RF_CLK3] = NULL;
-	sdm845_rpmh_clocks[RPMH_RF_CLK3_A] = NULL;
-}
+	if (idx >= rpmh->num_clks) {
+		pr_err("%s: invalid index %u\n", __func__, idx);
+		return ERR_PTR(-EINVAL);
+	}
 
-static int clk_rpmh_fixup(struct platform_device *pdev)
-{
-	const char *compat = NULL;
-	int compatlen = 0;
+	if (!rpmh->clks[idx])
+		return ERR_PTR(-ENOENT);
 
-	compat = of_get_property(pdev->dev.of_node, "compatible", &compatlen);
-	if (!compat || (compatlen <= 0))
-		return -EINVAL;
+	c = to_clk_rpmh(rpmh->clks[idx]);
+	if (!c->res_addr)
+		return ERR_PTR(-ENODEV);
 
-	if (!strcmp(compat, "qcom,rpmh-clk-sdm670"))
-		clk_rpmh_sdm670_fixup();
-	else if (!strcmp(compat, "qcom,rpmh-clk-sdxpoorwills"))
-		clk_rpmh_sdxpoorwills_fixup();
-
-	return 0;
+	return rpmh->clks[idx];
 }
 
 static int clk_rpmh_probe(struct platform_device *pdev)
 {
-	struct clk **clks;
-	struct clk *clk;
-	struct rpmh_cc *rcc;
-	struct clk_onecell_data *data;
-	int ret;
-	size_t num_clks, i;
 	struct clk_hw **hw_clks;
 	struct clk_rpmh *rpmh_clk;
 	const struct clk_rpmh_desc *desc;
-	struct property *prop;
-	const char *mbox_name;
+	int ret, i;
 
 	desc = of_device_get_match_data(&pdev->dev);
-	if (!desc) {
-		ret = -EINVAL;
-		goto err;
-	}
-
-	ret = cmd_db_ready();
-	if (ret) {
-		if (ret != -EPROBE_DEFER) {
-			dev_err(&pdev->dev, "Command DB not available (%d)\n",
-				ret);
-			goto err;
-		}
-		return ret;
-	}
-
-	of_property_for_each_string(pdev->dev.of_node, "mbox-names", prop,
-				    mbox_name) {
-		if (!strcmp(apps_rsc.mbox_name, mbox_name)) {
-			apps_rsc.rpmh_client = rpmh_get_byname(pdev, mbox_name);
-			if (IS_ERR(apps_rsc.rpmh_client)) {
-				ret = PTR_ERR(apps_rsc.rpmh_client);
-				if (ret != -EPROBE_DEFER) {
-					dev_err(&pdev->dev,
-						"failed to request RPMh client for %s (%d)\n",
-						mbox_name, ret);
-					goto err;
-				}
-				return ret;
-			}
-		}
-
-		if (!strcmp(disp_rsc.mbox_name, mbox_name)) {
-			disp_rsc.rpmh_client = rpmh_get_byname(pdev, mbox_name);
-			if (IS_ERR(disp_rsc.rpmh_client)) {
-				ret = PTR_ERR(disp_rsc.rpmh_client);
-				if (ret != -EPROBE_DEFER) {
-					dev_err(&pdev->dev,
-						"failed to request RPMh client for %s (%d)\n",
-						mbox_name, ret);
-					goto err2;
-				}
-				return ret;
-			}
-		}
-	}
-
-	if (!apps_rsc.rpmh_client) {
-		dev_err(&pdev->dev, "%s mbox is missing\n", apps_rsc.mbox_name);
-		ret = -EINVAL;
-		goto err2;
-	}
-
-	ret = clk_rpmh_fixup(pdev);
-	if (ret)
-		return ret;
+	if (!desc)
+		return -ENODEV;
 
 	hw_clks = desc->clks;
-	num_clks = desc->num_clks;
 
-	rcc = devm_kzalloc(&pdev->dev, sizeof(*rcc) + sizeof(*clks) * num_clks,
-			   GFP_KERNEL);
-	if (!rcc) {
-		ret = -ENOMEM;
-		goto err2;
-	}
+	for (i = 0; i < desc->num_clks; i++) {
+		u32 res_addr;
 
-	clks = rcc->clks;
-	data = &rcc->data;
-	data->clks = clks;
-	data->clk_num = num_clks;
-
-	for (i = 0; i < num_clks; i++) {
-		if (!hw_clks[i]) {
-			clks[i] = ERR_PTR(-ENOENT);
+		if (!hw_clks[i])
 			continue;
-		}
 
 		rpmh_clk = to_clk_rpmh(hw_clks[i]);
-		rpmh_clk->res_addr = cmd_db_get_addr(rpmh_clk->res_name);
-		if (!rpmh_clk->res_addr) {
+		res_addr = cmd_db_read_addr(rpmh_clk->res_name);
+		if (!res_addr) {
+			if (rpmh_clk->optional)
+				continue;
 			dev_err(&pdev->dev, "missing RPMh resource address for %s\n",
 				rpmh_clk->res_name);
-			ret = -ENODEV;
-			goto err2;
+			return -ENODEV;
 		}
+		rpmh_clk->res_addr += res_addr;
+		rpmh_clk->dev = &pdev->dev;
 
-		clk = devm_clk_register(&pdev->dev, hw_clks[i]);
-		if (IS_ERR(clk)) {
-			ret = PTR_ERR(clk);
-			goto err2;
+		ret = devm_clk_hw_register(&pdev->dev, hw_clks[i]);
+		if (ret) {
+			dev_err(&pdev->dev, "failed to register %s\n",
+				hw_clks[i]->init->name);
+			return ret;
 		}
-
-		clks[i] = clk;
 	}
 
-	ret = of_clk_add_provider(pdev->dev.of_node, of_clk_src_onecell_get,
-				  data);
-	if (ret)
-		goto err2;
+	/* typecast to silence compiler warning */
+	ret = devm_of_clk_add_hw_provider(&pdev->dev, of_clk_rpmh_hw_get,
+					  (void *)desc);
+	if (ret) {
+		dev_err(&pdev->dev, "Failed to add clock provider\n");
+		return ret;
+	}
 
-	dev_info(&pdev->dev, "Registered RPMh clocks\n");
-	return ret;
+	dev_dbg(&pdev->dev, "Registered RPMh clocks\n");
 
-err2:
-	rpmh_release(apps_rsc.rpmh_client);
-	if (disp_rsc.rpmh_client)
-		rpmh_release(disp_rsc.rpmh_client);
-err:
-	dev_err(&pdev->dev, "Error registering RPMh Clock driver (%d)\n", ret);
-	return ret;
+	return 0;
 }
+
+static const struct of_device_id clk_rpmh_match_table[] = {
+	{ .compatible = "qcom,sdm845-rpmh-clk", .data = &clk_rpmh_sdm845},
+	{ .compatible = "qcom,kona-rpmh-clk", .data = &clk_rpmh_kona},
+	{ .compatible = "qcom,lito-rpmh-clk", .data = &clk_rpmh_lito},
+	{ .compatible = "qcom,lagoon-rpmh-clk", .data = &clk_rpmh_lagoon},
+	{ .compatible = "qcom,litomagnus-rpmh-clk",
+						.data = &clk_rpmh_litomagnus},
+	{ }
+};
+MODULE_DEVICE_TABLE(of, clk_rpmh_match_table);
 
 static struct platform_driver clk_rpmh_driver = {
 	.probe		= clk_rpmh_probe,
@@ -505,6 +462,5 @@ static void __exit clk_rpmh_exit(void)
 }
 module_exit(clk_rpmh_exit);
 
-MODULE_DESCRIPTION("QTI RPMh Clock Driver");
+MODULE_DESCRIPTION("QCOM RPMh Clock Driver");
 MODULE_LICENSE("GPL v2");
-MODULE_ALIAS("platform:clk-rpmh");

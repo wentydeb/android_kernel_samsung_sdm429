@@ -1,13 +1,6 @@
-/* Copyright (c) 2015-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
  */
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
@@ -23,7 +16,7 @@
 #include "sde_rotator_dev.h"
 #include "sde_rotator_trace.h"
 
-#ifdef CONFIG_MSM_SDE_ROTATOR_EVTLOG_DEBUG
+#ifdef CONFIG_SDE_ROTATOR_EVTLOG_DEBUG
 #define SDE_EVTLOG_DEFAULT_ENABLE 1
 #else
 #define SDE_EVTLOG_DEFAULT_ENABLE 0
@@ -502,7 +495,7 @@ static ssize_t sde_rot_evtlog_dump_entry(char *evtlog_buf,
 	prev_log = &sde_rot_dbg_evtlog.logs[(sde_rot_dbg_evtlog.first - 1) %
 		SDE_ROT_EVTLOG_ENTRY];
 
-	off = snprintf((evtlog_buf + off), (evtlog_buf_size - off), "%s:%-4d",
+	off = scnprintf((evtlog_buf + off), (evtlog_buf_size - off), "%s:%-4d",
 		log->name, log->line);
 
 	if (off < SDE_ROT_EVTLOG_BUF_ALIGN) {
@@ -511,15 +504,15 @@ static ssize_t sde_rot_evtlog_dump_entry(char *evtlog_buf,
 		off = SDE_ROT_EVTLOG_BUF_ALIGN;
 	}
 
-	off += snprintf((evtlog_buf + off), (evtlog_buf_size - off),
+	off += scnprintf((evtlog_buf + off), (evtlog_buf_size - off),
 		"=>[%-8d:%-11llu:%9llu][%-4d]:", sde_rot_dbg_evtlog.first,
 		log->time, (log->time - prev_log->time), log->pid);
 
 	for (i = 0; i < log->data_cnt; i++)
-		off += snprintf((evtlog_buf + off), (evtlog_buf_size - off),
+		off += scnprintf((evtlog_buf + off), (evtlog_buf_size - off),
 			"%x ", log->data[i]);
 
-	off += snprintf((evtlog_buf + off), (evtlog_buf_size - off), "\n");
+	off += scnprintf((evtlog_buf + off), (evtlog_buf_size - off), "\n");
 
 	spin_unlock_irqrestore(&sde_rot_xlock, flags);
 
@@ -535,7 +528,7 @@ static void sde_rot_evtlog_dump_all(void)
 
 	while (__sde_rot_evtlog_dump_calc_range()) {
 		sde_rot_evtlog_dump_entry(evtlog_buf, SDE_ROT_EVTLOG_BUF_MAX);
-		pr_info("%s", evtlog_buf);
+		pr_info("%s\n", evtlog_buf);
 	}
 }
 
@@ -579,26 +572,6 @@ static ssize_t sde_rot_evtlog_dump_read(struct file *file, char __user *buff,
 	}
 
 	return len;
-}
-
-/*
- * sde_rot_evtlog_dump_write - debugfs write handler for evtlog dump
- * @file: file handler
- * @user_buf: user buffer content from debugfs
- * @count: size of user buffer
- * @ppos: position offset of user buffer
- */
-static ssize_t sde_rot_evtlog_dump_write(struct file *file,
-	const char __user *user_buf, size_t count, loff_t *ppos)
-{
-	sde_rot_evtlog_dump_all();
-
-	sde_rot_dump_reg_all();
-
-	if (sde_rot_dbg_evtlog.panic_on_err)
-		panic("evtlog_dump_write");
-
-	return count;
 }
 
 /*
@@ -990,7 +963,6 @@ static int sde_rotator_core_create_debugfs(
 static const struct file_operations sde_rot_evtlog_fops = {
 	.open = sde_rot_evtlog_dump_open,
 	.read = sde_rot_evtlog_dump_read,
-	.write = sde_rot_evtlog_dump_write,
 };
 
 static int sde_rotator_evtlog_create_debugfs(
@@ -1171,7 +1143,7 @@ static ssize_t sde_rotator_debug_base_offset_read(struct file *file,
 		return 0;	/* the end */
 
 	mutex_lock(&dbg->buflock);
-	len = snprintf(buf, sizeof(buf), "0x%08zx %zx\n", dbg->off, dbg->cnt);
+	len = scnprintf(buf, sizeof(buf), "0x%08zx %zx\n", dbg->off, dbg->cnt);
 	mutex_unlock(&dbg->buflock);
 
 	if (len < 0 || len >= sizeof(buf))
@@ -1271,8 +1243,10 @@ static ssize_t sde_rotator_debug_base_reg_read(struct file *file,
 			goto debug_read_error;
 		}
 
-		if (dbg->off % sizeof(u32))
-			return -EFAULT;
+		if (dbg->off % sizeof(u32)) {
+			rc = -EFAULT;
+			goto debug_read_error;
+		}
 
 		ptr = dbg->base + dbg->off;
 		tot = 0;
@@ -1373,7 +1347,7 @@ int sde_rotator_debug_register_base(struct sde_rotator_device *rot_dev,
 
 	if (name) {
 		if (strcmp(name, "sde"))
-			prefix_len = snprintf(dbgname, sizeof(dbgname), "%s_",
+			prefix_len = scnprintf(dbgname, sizeof(dbgname), "%s_",
 					name);
 		else
 			/*

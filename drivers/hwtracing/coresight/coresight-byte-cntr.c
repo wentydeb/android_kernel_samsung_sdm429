@@ -1,13 +1,7 @@
-/* Copyright (c) 2017-2019, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Description: CoreSight Trace Memory Controller driver
  */
 #include <linux/interrupt.h>
 #include <linux/dma-mapping.h>
@@ -15,124 +9,64 @@
 #include <linux/of_irq.h>
 #include <linux/moduleparam.h>
 #include <linux/delay.h>
+#include <linux/uaccess.h>
+#include <linux/usb/usb_qdss.h>
+#include <linux/time.h>
 
 #include "coresight-byte-cntr.h"
 #include "coresight-priv.h"
 #include "coresight-tmc.h"
+
+#define USB_BLK_SIZE 65536
+#define USB_SG_NUM (USB_BLK_SIZE / PAGE_SIZE)
+#define USB_BUF_NUM 255
+#define USB_TIME_OUT (5 * HZ)
 
 static struct tmc_drvdata *tmcdrvdata;
 
 static void tmc_etr_read_bytes(struct byte_cntr *byte_cntr_data, loff_t *ppos,
 			       size_t bytes, size_t *len, char **bufp)
 {
-
-	if (*bufp >= (char *)(tmcdrvdata->vaddr + tmcdrvdata->size))
-		*bufp = tmcdrvdata->vaddr;
+	struct etr_buf *etr_buf = tmcdrvdata->sysfs_buf;
+	size_t actual;
 
 	if (*len >= bytes)
 		*len = bytes;
 	else if (((uint32_t)*ppos % bytes) + *len > bytes)
 		*len = bytes - ((uint32_t)*ppos % bytes);
 
-	if ((*bufp + *len) > (char *)(tmcdrvdata->vaddr +
-		tmcdrvdata->size))
-		*len = (char *)(tmcdrvdata->vaddr + tmcdrvdata->size) -
-			*bufp;
-	if (*len == bytes || (*len + (uint32_t)*ppos) % bytes == 0)
+	actual = tmc_etr_buf_get_data(etr_buf, *ppos, *len, bufp);
+	*len = actual;
+	if (actual == bytes || (actual + (uint32_t)*ppos) % bytes == 0)
 		atomic_dec(&byte_cntr_data->irq_cnt);
 }
 
-static void tmc_etr_sg_read_pos(loff_t *ppos,
-				size_t bytes, bool noirq, size_t *len,
-				char **bufpp)
-{
-	uint32_t rwp, i = 0;
-	uint32_t blk_num, sg_tbl_num, blk_num_loc, read_off;
-	uint32_t *virt_pte, *virt_st_tbl;
-	void *virt_blk;
-	phys_addr_t phys_pte;
-	int total_ents = DIV_ROUND_UP(tmcdrvdata->size, PAGE_SIZE);
-	int ents_per_pg = PAGE_SIZE/sizeof(uint32_t);
-
-	if (*len == 0)
-		return;
-
-	blk_num = *ppos / PAGE_SIZE;
-	read_off = *ppos % PAGE_SIZE;
-
-	virt_st_tbl = (uint32_t *)tmcdrvdata->vaddr;
-
-	/* Compute table index and block entry index within that table */
-	if (blk_num && (blk_num == (total_ents - 1)) &&
-	    !(blk_num % (ents_per_pg - 1))) {
-		sg_tbl_num = blk_num / ents_per_pg;
-		blk_num_loc = ents_per_pg - 1;
-	} else {
-		sg_tbl_num = blk_num / (ents_per_pg - 1);
-		blk_num_loc = blk_num % (ents_per_pg - 1);
-	}
-
-	for (i = 0; i < sg_tbl_num; i++) {
-		virt_pte = virt_st_tbl + (ents_per_pg - 1);
-		phys_pte = TMC_ETR_SG_ENT_TO_BLK(*virt_pte);
-		virt_st_tbl = (uint32_t *)phys_to_virt(phys_pte);
-	}
-
-	virt_pte = virt_st_tbl + blk_num_loc;
-	phys_pte = TMC_ETR_SG_ENT_TO_BLK(*virt_pte);
-	virt_blk = phys_to_virt(phys_pte);
-
-	*bufpp = (char *)(virt_blk + read_off);
-
-	if (noirq) {
-		rwp = readl_relaxed(tmcdrvdata->base + TMC_RWP);
-		tmc_etr_sg_rwp_pos(tmcdrvdata, rwp);
-		if (tmcdrvdata->sg_blk_num == blk_num &&
-		    rwp >= (phys_pte + read_off))
-			*len = rwp - phys_pte - read_off;
-		else if (tmcdrvdata->sg_blk_num > blk_num)
-			*len = PAGE_SIZE - read_off;
-		else
-			*len = bytes;
-	} else {
-
-		if (*len > (PAGE_SIZE - read_off))
-			*len = PAGE_SIZE - read_off;
-
-		if (*len >= (bytes - ((uint32_t)*ppos % bytes)))
-			*len = bytes - ((uint32_t)*ppos % bytes);
-
-		if (*len == bytes || (*len + (uint32_t)*ppos) % bytes == 0)
-			atomic_dec(&tmcdrvdata->byte_cntr->irq_cnt);
-	}
-
-	/*
-	 * Invalidate cache range before reading. This will make sure that CPU
-	 * reads latest contents from DDR
-	 */
-	dmac_inv_range((void *)(*bufpp), (void *)(*bufpp) + *len);
-}
 
 static irqreturn_t etr_handler(int irq, void *data)
 {
 	struct byte_cntr *byte_cntr_data = data;
 
-	atomic_inc(&byte_cntr_data->irq_cnt);
-
-	wake_up(&byte_cntr_data->wq);
-
+	if (tmcdrvdata->out_mode == TMC_ETR_OUT_MODE_USB
+	    && byte_cntr_data->sw_usb) {
+		atomic_inc(&byte_cntr_data->irq_cnt);
+		wake_up(&byte_cntr_data->usb_wait_wq);
+	} else if (tmcdrvdata->out_mode == TMC_ETR_OUT_MODE_MEM) {
+		atomic_inc(&byte_cntr_data->irq_cnt);
+		wake_up(&byte_cntr_data->wq);
+	}
 	return IRQ_HANDLED;
 }
 
 static void tmc_etr_flush_bytes(loff_t *ppos, size_t bytes, size_t *len)
 {
 	uint32_t rwp = 0;
+	dma_addr_t paddr = tmcdrvdata->sysfs_buf->hwaddr;
 
 	rwp = readl_relaxed(tmcdrvdata->base + TMC_RWP);
 
-	if (rwp >= (tmcdrvdata->paddr + *ppos)) {
-		if (bytes > (rwp - tmcdrvdata->paddr - *ppos))
-			*len = rwp - tmcdrvdata->paddr - *ppos;
+	if (rwp >= (paddr + *ppos)) {
+		if (bytes > (rwp - paddr - *ppos))
+			*len = rwp - paddr - *ppos;
 	}
 }
 
@@ -141,58 +75,46 @@ static ssize_t tmc_etr_byte_cntr_read(struct file *fp, char __user *data,
 {
 	struct byte_cntr *byte_cntr_data = fp->private_data;
 	char *bufp;
-
+	int ret = 0;
 	if (!data)
 		return -EINVAL;
 
 	mutex_lock(&byte_cntr_data->byte_cntr_lock);
-	if (!byte_cntr_data->read_active)
+	if (!byte_cntr_data->read_active) {
+		ret = -EINVAL;
 		goto err0;
-
-	bufp = (char *)(tmcdrvdata->buf + *ppos);
+	}
 
 	if (byte_cntr_data->enable) {
 		if (!atomic_read(&byte_cntr_data->irq_cnt)) {
 			mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 			if (wait_event_interruptible(byte_cntr_data->wq,
-				atomic_read(&byte_cntr_data->irq_cnt) > 0))
+				atomic_read(&byte_cntr_data->irq_cnt) > 0
+				|| !byte_cntr_data->enable))
 				return -ERESTARTSYS;
 			mutex_lock(&byte_cntr_data->byte_cntr_lock);
-			if (!byte_cntr_data->read_active)
+			if (!byte_cntr_data->read_active) {
+				ret = -EINVAL;
 				goto err0;
+			}
+
 		}
 
-		if (tmcdrvdata->memtype == TMC_ETR_MEM_TYPE_CONTIG)
-			tmc_etr_read_bytes(byte_cntr_data, ppos,
-					   byte_cntr_data->block_size, &len,
-					   &bufp);
-		else
-			tmc_etr_sg_read_pos(ppos, byte_cntr_data->block_size, 0,
-					    &len, &bufp);
+		tmc_etr_read_bytes(byte_cntr_data, ppos,
+				   byte_cntr_data->block_size, &len, &bufp);
 
 	} else {
 		if (!atomic_read(&byte_cntr_data->irq_cnt)) {
-			if (tmcdrvdata->memtype == TMC_ETR_MEM_TYPE_CONTIG)
-				tmc_etr_flush_bytes(ppos,
-						    byte_cntr_data->block_size,
-						    &len);
-			else
-				tmc_etr_sg_read_pos(ppos,
-						    byte_cntr_data->block_size,
-						    1,
-						    &len, &bufp);
-			if (!len)
+			tmc_etr_flush_bytes(ppos, byte_cntr_data->block_size,
+						  &len);
+			if (!len) {
+				ret = -EINVAL;
 				goto err0;
+			}
 		} else {
-			if (tmcdrvdata->memtype == TMC_ETR_MEM_TYPE_CONTIG)
-				tmc_etr_read_bytes(byte_cntr_data, ppos,
+			tmc_etr_read_bytes(byte_cntr_data, ppos,
 						   byte_cntr_data->block_size,
 						   &len, &bufp);
-			else
-				tmc_etr_sg_read_pos(ppos,
-						    byte_cntr_data->block_size,
-						    1,
-						    &len, &bufp);
 		}
 	}
 
@@ -206,9 +128,14 @@ static ssize_t tmc_etr_byte_cntr_read(struct file *fp, char __user *data,
 		*ppos = 0;
 	else
 		*ppos += len;
+
+	goto out;
+
 err0:
 	mutex_unlock(&byte_cntr_data->byte_cntr_lock);
-
+	return ret;
+out:
+	mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 	return len;
 }
 
@@ -219,7 +146,8 @@ void tmc_etr_byte_cntr_start(struct byte_cntr *byte_cntr_data)
 
 	mutex_lock(&byte_cntr_data->byte_cntr_lock);
 
-	if (byte_cntr_data->block_size == 0) {
+	if (byte_cntr_data->block_size == 0
+		|| byte_cntr_data->read_active) {
 		mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 		return;
 	}
@@ -238,6 +166,7 @@ void tmc_etr_byte_cntr_stop(struct byte_cntr *byte_cntr_data)
 	mutex_lock(&byte_cntr_data->byte_cntr_lock);
 	byte_cntr_data->enable = false;
 	byte_cntr_data->read_active = false;
+	wake_up(&byte_cntr_data->wq);
 	coresight_csr_set_byte_cntr(byte_cntr_data->csr, 0);
 	mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 
@@ -252,11 +181,70 @@ static int tmc_etr_byte_cntr_release(struct inode *in, struct file *fp)
 	mutex_lock(&byte_cntr_data->byte_cntr_lock);
 	byte_cntr_data->read_active = false;
 
-	coresight_csr_set_byte_cntr(byte_cntr_data->csr, 0);
+	if (byte_cntr_data->enable)
+		coresight_csr_set_byte_cntr(byte_cntr_data->csr, 0);
 	mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 
 	return 0;
 }
+
+int usb_bypass_start(struct byte_cntr *byte_cntr_data)
+{
+	long offset;
+
+	if (!byte_cntr_data)
+		return -ENOMEM;
+
+	mutex_lock(&byte_cntr_data->usb_bypass_lock);
+
+	if (!tmcdrvdata->enable) {
+		mutex_unlock(&byte_cntr_data->usb_bypass_lock);
+		return -EINVAL;
+	}
+
+	atomic_set(&byte_cntr_data->usb_free_buf, USB_BUF_NUM);
+
+	offset = tmc_sg_get_rwp_offset(tmcdrvdata);
+	if (offset < 0) {
+		dev_err(&tmcdrvdata->csdev->dev,
+			"%s: invalid rwp offset value\n", __func__);
+		mutex_unlock(&byte_cntr_data->usb_bypass_lock);
+		return offset;
+	}
+	byte_cntr_data->offset = offset;
+
+	byte_cntr_data->read_active = true;
+	/*
+	 * IRQ is a '8- byte' counter and to observe interrupt at
+	 * 'block_size' bytes of data
+	 */
+	coresight_csr_set_byte_cntr(byte_cntr_data->csr, USB_BLK_SIZE / 8);
+
+	atomic_set(&byte_cntr_data->irq_cnt, 0);
+	mutex_unlock(&byte_cntr_data->usb_bypass_lock);
+
+	return 0;
+}
+
+void usb_bypass_stop(struct byte_cntr *byte_cntr_data)
+{
+	if (!byte_cntr_data)
+		return;
+
+	mutex_lock(&byte_cntr_data->usb_bypass_lock);
+	if (byte_cntr_data->read_active)
+		byte_cntr_data->read_active = false;
+	else {
+		mutex_unlock(&byte_cntr_data->usb_bypass_lock);
+		return;
+	}
+	wake_up(&byte_cntr_data->usb_wait_wq);
+	pr_info("coresight: stop usb bypass\n");
+	coresight_csr_set_byte_cntr(byte_cntr_data->csr, 0);
+	mutex_unlock(&byte_cntr_data->usb_bypass_lock);
+
+}
+EXPORT_SYMBOL(usb_bypass_stop);
 
 static int tmc_etr_byte_cntr_open(struct inode *in, struct file *fp)
 {
@@ -265,7 +253,7 @@ static int tmc_etr_byte_cntr_open(struct inode *in, struct file *fp)
 
 	mutex_lock(&byte_cntr_data->byte_cntr_lock);
 
-	if (!byte_cntr_data->enable || !byte_cntr_data->block_size) {
+	if (!tmcdrvdata->enable || !byte_cntr_data->block_size) {
 		mutex_unlock(&byte_cntr_data->byte_cntr_lock);
 		return -EINVAL;
 	}
@@ -278,9 +266,9 @@ static int tmc_etr_byte_cntr_open(struct inode *in, struct file *fp)
 
 	fp->private_data = byte_cntr_data;
 	nonseekable_open(in, fp);
+	byte_cntr_data->enable = true;
 	byte_cntr_data->read_active = true;
 	mutex_unlock(&byte_cntr_data->byte_cntr_lock);
-
 	return 0;
 }
 
@@ -341,6 +329,280 @@ exit_unreg_chrdev_region:
 	return ret;
 }
 
+static int usb_transfer_small_packet(struct qdss_request *usb_req,
+			struct byte_cntr *drvdata, size_t *small_size)
+{
+	int ret = 0;
+	struct etr_buf *etr_buf = tmcdrvdata->sysfs_buf;
+	size_t req_size, actual;
+	long w_offset;
+
+	w_offset = tmc_sg_get_rwp_offset(tmcdrvdata);
+	if (w_offset < 0) {
+		ret = w_offset;
+		dev_err_ratelimited(&tmcdrvdata->csdev->dev,
+			"%s: RWP offset is invalid\n", __func__);
+		goto out;
+	}
+
+	req_size = ((w_offset < drvdata->offset) ? etr_buf->size : 0) +
+				w_offset - drvdata->offset;
+	req_size = ((req_size + *small_size) < USB_BLK_SIZE) ? req_size :
+		(USB_BLK_SIZE - *small_size);
+
+	while (req_size > 0) {
+
+		usb_req = kzalloc(sizeof(*usb_req), GFP_KERNEL);
+		if (!usb_req) {
+			ret = -EFAULT;
+			goto out;
+		}
+
+		actual = tmc_etr_buf_get_data(etr_buf, drvdata->offset,
+					req_size, &usb_req->buf);
+
+		if (actual <= 0 || actual > req_size) {
+			kfree(usb_req);
+			usb_req = NULL;
+			dev_err_ratelimited(&tmcdrvdata->csdev->dev,
+				"%s: Invalid data in ETR\n", __func__);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		usb_req->length = actual;
+		drvdata->usb_req = usb_req;
+		req_size -= actual;
+
+		if ((drvdata->offset + actual) >=
+				tmcdrvdata->sysfs_buf->size)
+			drvdata->offset = 0;
+		else
+			drvdata->offset += actual;
+
+		*small_size += actual;
+
+		if (atomic_read(&drvdata->usb_free_buf) > 0) {
+			ret = usb_qdss_write(tmcdrvdata->usbch, usb_req);
+
+			if (ret) {
+				kfree(usb_req);
+				usb_req = NULL;
+				drvdata->usb_req = NULL;
+				dev_err_ratelimited(tmcdrvdata->dev,
+					"Write data failed:%d\n", ret);
+				goto out;
+			}
+
+			atomic_dec(&drvdata->usb_free_buf);
+		} else {
+			dev_dbg(tmcdrvdata->dev,
+			"Drop data, offset = %d, len = %d\n",
+				drvdata->offset, req_size);
+			kfree(usb_req);
+			drvdata->usb_req = NULL;
+		}
+	}
+
+out:
+	return ret;
+}
+
+static void usb_read_work_fn(struct work_struct *work)
+{
+	int ret, i, seq = 0;
+	struct qdss_request *usb_req = NULL;
+	struct etr_buf *etr_buf = tmcdrvdata->sysfs_buf;
+	size_t actual, req_size, req_sg_num, small_size = 0;
+	size_t actual_total = 0;
+	char *buf;
+	struct byte_cntr *drvdata =
+		container_of(work, struct byte_cntr, read_work);
+
+
+	while (tmcdrvdata->enable
+		&& tmcdrvdata->out_mode == TMC_ETR_OUT_MODE_USB) {
+		if (!atomic_read(&drvdata->irq_cnt)) {
+			ret =  wait_event_interruptible_timeout(
+				drvdata->usb_wait_wq,
+				atomic_read(&drvdata->irq_cnt) > 0
+				|| !tmcdrvdata->enable || tmcdrvdata->out_mode
+				!= TMC_ETR_OUT_MODE_USB
+				|| !drvdata->read_active, USB_TIME_OUT);
+			if (ret == -ERESTARTSYS || !tmcdrvdata->enable
+			|| tmcdrvdata->out_mode != TMC_ETR_OUT_MODE_USB
+			|| !drvdata->read_active)
+				break;
+
+			if (ret == 0) {
+				ret = usb_transfer_small_packet(usb_req,
+						drvdata, &small_size);
+				if (ret && ret != -EAGAIN)
+					return;
+				continue;
+			}
+		}
+
+		req_size = USB_BLK_SIZE - small_size;
+		small_size = 0;
+		actual_total = 0;
+
+		if (req_size > 0) {
+			seq++;
+			req_sg_num = (req_size - 1) / PAGE_SIZE + 1;
+			usb_req = kzalloc(sizeof(*usb_req), GFP_KERNEL);
+			if (!usb_req)
+				return;
+			usb_req->sg = kcalloc(req_sg_num,
+				sizeof(*(usb_req->sg)), GFP_KERNEL);
+			if (!usb_req->sg) {
+				kfree(usb_req);
+				usb_req = NULL;
+				return;
+			}
+
+			for (i = 0; i < req_sg_num; i++) {
+				actual = tmc_etr_buf_get_data(etr_buf,
+							drvdata->offset,
+							PAGE_SIZE, &buf);
+
+				if (actual <= 0 || actual > PAGE_SIZE) {
+					kfree(usb_req->sg);
+					kfree(usb_req);
+					usb_req = NULL;
+					dev_err_ratelimited(
+						&tmcdrvdata->csdev->dev,
+						"Invalid data in ETR\n");
+					return;
+				}
+
+				sg_set_buf(&usb_req->sg[i], buf, actual);
+
+				if (i == 0)
+					usb_req->buf = buf;
+				if (i == req_sg_num - 1)
+					sg_mark_end(&usb_req->sg[i]);
+
+				if ((drvdata->offset + actual) >=
+					tmcdrvdata->sysfs_buf->size)
+					drvdata->offset = 0;
+				else
+					drvdata->offset += actual;
+				actual_total += actual;
+			}
+
+			usb_req->length = actual_total;
+			drvdata->usb_req = usb_req;
+			usb_req->num_sgs = i;
+
+			if (atomic_read(&drvdata->usb_free_buf) > 0) {
+				ret = usb_qdss_write(tmcdrvdata->usbch,
+						drvdata->usb_req);
+				if (ret) {
+					kfree(usb_req->sg);
+					kfree(usb_req);
+					usb_req = NULL;
+					drvdata->usb_req = NULL;
+					dev_err_ratelimited(tmcdrvdata->dev,
+						"Write data failed:%d\n", ret);
+					if (ret == -EAGAIN)
+						continue;
+					return;
+				}
+				atomic_dec(&drvdata->usb_free_buf);
+
+			} else {
+				dev_dbg(tmcdrvdata->dev,
+				"Drop data, offset = %d, seq = %d, irq = %d\n",
+					drvdata->offset, seq,
+					atomic_read(&drvdata->irq_cnt));
+				kfree(usb_req->sg);
+				kfree(usb_req);
+				drvdata->usb_req = NULL;
+			}
+		}
+
+		if (atomic_read(&drvdata->irq_cnt) > 0)
+			atomic_dec(&drvdata->irq_cnt);
+	}
+	dev_err(tmcdrvdata->dev, "TMC has been stopped.\n");
+}
+
+static void usb_write_done(struct byte_cntr *drvdata,
+				   struct qdss_request *d_req)
+{
+	atomic_inc(&drvdata->usb_free_buf);
+	if (d_req->status)
+		pr_err_ratelimited("USB write failed err:%d\n", d_req->status);
+	kfree(d_req->sg);
+	kfree(d_req);
+}
+
+void usb_bypass_notifier(void *priv, unsigned int event,
+			struct qdss_request *d_req, struct usb_qdss_ch *ch)
+{
+	struct byte_cntr *drvdata = priv;
+	int ret;
+
+	if (!drvdata)
+		return;
+
+	if (tmcdrvdata->out_mode != TMC_ETR_OUT_MODE_USB) {
+		dev_err_ratelimited(&tmcdrvdata->csdev->dev,
+		"%s: ETR is not USB mode\n", __func__);
+		return;
+	}
+
+	switch (event) {
+	case USB_QDSS_CONNECT:
+		if (tmcdrvdata->mode == CS_MODE_DISABLED) {
+			dev_err_ratelimited(&tmcdrvdata->csdev->dev,
+			 "%s: ETR is disabled.\n", __func__);
+			return;
+		}
+		ret = usb_bypass_start(drvdata);
+		if (ret < 0)
+			return;
+
+		usb_qdss_alloc_req(ch, USB_BUF_NUM);
+		queue_work(drvdata->usb_wq, &(drvdata->read_work));
+		break;
+
+	case USB_QDSS_DISCONNECT:
+		if (tmcdrvdata->mode == CS_MODE_DISABLED) {
+			dev_err_ratelimited(&tmcdrvdata->csdev->dev,
+			 "%s: ETR is disabled.\n", __func__);
+			return;
+		}
+		usb_bypass_stop(drvdata);
+		break;
+
+	case USB_QDSS_DATA_WRITE_DONE:
+		usb_write_done(drvdata, d_req);
+		break;
+
+	default:
+		break;
+	}
+}
+EXPORT_SYMBOL(usb_bypass_notifier);
+
+
+static int usb_bypass_init(struct byte_cntr *byte_cntr_data)
+{
+	byte_cntr_data->usb_wq = create_singlethread_workqueue("byte-cntr");
+	if (!byte_cntr_data->usb_wq)
+		return -ENOMEM;
+
+	byte_cntr_data->offset = 0;
+	mutex_init(&byte_cntr_data->usb_bypass_lock);
+	init_waitqueue_head(&byte_cntr_data->usb_wait_wq);
+	atomic_set(&byte_cntr_data->usb_free_buf, USB_BUF_NUM);
+	INIT_WORK(&(byte_cntr_data->read_work), usb_read_work_fn);
+
+	return 0;
+}
+
 struct byte_cntr *byte_cntr_init(struct amba_device *adev,
 				 struct tmc_drvdata *drvdata)
 {
@@ -358,6 +620,12 @@ struct byte_cntr *byte_cntr_init(struct amba_device *adev,
 	if (!byte_cntr_data)
 		return NULL;
 
+	byte_cntr_data->sw_usb = of_property_read_bool(np, "qcom,sw-usb");
+	if (byte_cntr_data->sw_usb) {
+		ret = usb_bypass_init(byte_cntr_data);
+		if (ret)
+			return NULL;
+	}
 	ret = devm_request_irq(dev, byte_cntr_irq, etr_handler,
 			       IRQF_TRIGGER_RISING | IRQF_SHARED,
 			       "tmc-etr", byte_cntr_data);

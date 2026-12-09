@@ -1,4 +1,5 @@
-/* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -239,18 +240,13 @@ static int pil_mss_restart_reg(struct q6v5_data *drv, u32 mss_restart)
 
 	if (drv->restart_reg && !drv->restart_reg_sec) {
 		writel_relaxed(mss_restart, drv->restart_reg);
+		/* Ensure physical address access is done before returning.*/
 		mb();
 		udelay(2);
 	} else if (drv->restart_reg_sec) {
-		if (!is_scm_armv8()) {
-			ret = scm_call(SCM_SVC_PIL, MSS_RESTART_ID,
-					&mss_restart, sizeof(mss_restart),
-					&scm_ret, sizeof(scm_ret));
-		} else {
-			ret = scm_call2(SCM_SIP_FNID(SCM_SVC_PIL,
-						MSS_RESTART_ID), &desc);
-			scm_ret = desc.ret[0];
-		}
+		ret = scm_call2(SCM_SIP_FNID(SCM_SVC_PIL,
+					MSS_RESTART_ID), &desc);
+		scm_ret = desc.ret[0];
 		if (ret || scm_ret)
 			pr_err("Secure MSS restart failed\n");
 	}
@@ -542,18 +538,14 @@ static int pil_mss_mem_setup(struct pil_desc *pil,
 	request.start_addr = addr;
 	request.len = size;
 
-	if (!is_scm_armv8()) {
-		ret = scm_call(SCM_SVC_PIL, PAS_MEM_SETUP_CMD, &request,
-				sizeof(request), &scm_ret, sizeof(scm_ret));
-	} else {
-		desc.args[0] = md->pas_id;
-		desc.args[1] = addr;
-		desc.args[2] = size;
-		desc.arginfo = SCM_ARGS(3);
-		ret = scm_call2(SCM_SIP_FNID(SCM_SVC_PIL, PAS_MEM_SETUP_CMD),
-				&desc);
-		scm_ret = desc.ret[0];
-	}
+	desc.args[0] = md->pas_id;
+	desc.args[1] = addr;
+	desc.args[2] = size;
+	desc.arginfo = SCM_ARGS(3);
+	ret = scm_call2(SCM_SIP_FNID(SCM_SVC_PIL, PAS_MEM_SETUP_CMD),
+			&desc);
+	scm_ret = desc.ret[0];
+
 	if (ret)
 		return ret;
 	return scm_ret;
@@ -858,8 +850,8 @@ err_restart:
 }
 
 static int pil_msa_auth_modem_mdt(struct pil_desc *pil, const u8 *metadata,
-					size_t size, phys_addr_t region_start,
-					void *region)
+				  size_t size,  phys_addr_t region_start,
+				  void *region)
 {
 	struct modem_data *drv = dev_get_drvdata(pil->dev);
 	void *mdata_virt;

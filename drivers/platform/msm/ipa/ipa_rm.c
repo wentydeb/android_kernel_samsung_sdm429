@@ -1,13 +1,6 @@
-/* Copyright (c) 2013-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2013-2018, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/slab.h>
@@ -422,7 +415,7 @@ int ipa_rm_request_resource(enum ipa_rm_resource_name resource_name)
 	if (ipa_rm_dep_graph_get_resource(ipa_rm_ctx->dep_graph,
 			resource_name,
 			&resource) != 0) {
-		IPA_RM_ERR("resource does not exists\n");
+		IPA_RM_ERR("resource does not exist\n");
 		result = -EPERM;
 		goto bail;
 	}
@@ -889,8 +882,6 @@ int ipa_rm_wq_send_cmd(enum ipa_rm_wq_cmd wq_cmd,
 		work->notify_registered_only = notify_registered_only;
 		result = queue_work(ipa_rm_ctx->ipa_rm_wq,
 				(struct work_struct *)work);
-	} else {
-		IPA_RM_ERR("no mem\n");
 	}
 
 	return result;
@@ -911,8 +902,6 @@ int ipa_rm_wq_send_suspend_cmd(enum ipa_rm_resource_name resource_name,
 		work->needed_bw = needed_bw;
 		result = queue_work(ipa_rm_ctx->ipa_rm_wq,
 				(struct work_struct *)work);
-	} else {
-		IPA_RM_ERR("no mem\n");
 	}
 
 	return result;
@@ -1082,10 +1071,8 @@ static void ipa_rm_perf_profile_notify_to_ipa(enum ipa_voltage_level volt,
 	struct ipa_rm_notify_ipa_work_type *work;
 
 	work = kzalloc(sizeof(*work), GFP_ATOMIC);
-	if (!work) {
-		IPA_RM_ERR("no mem\n");
+	if (!work)
 		return;
-	}
 
 	INIT_WORK(&work->work, ipa_rm_perf_profile_notify_to_ipa_work);
 	work->volt = volt;

@@ -1,19 +1,13 @@
-/* Copyright (c) 2014-2019, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2014-2019, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -21,10 +15,13 @@
 #include <soc/qcom/rpmh.h>
 #include <soc/qcom/tcs.h>
 #include <trace/events/trace_msm_bus.h>
+#include <dt-bindings/msm/msm-bus-ids.h>
 #include "msm_bus_core.h"
 #include "msm_bus_rpmh.h"
 #include "msm_bus_noc.h"
 #include "msm_bus_bimc.h"
+
+#define MSM_BUS_RSC_COUNT		(MSM_BUS_RSC_LAST-MSM_BUS_RSC_FIRST+1)
 
 #define BCM_TCS_CMD_COMMIT_SHFT		30
 #define BCM_TCS_CMD_COMMIT_MASK		0x40000000
@@ -42,10 +39,18 @@
 	((vote_y & BCM_TCS_CMD_VOTE_MASK) << BCM_TCS_CMD_VOTE_Y_SHFT))
 
 static int msm_bus_dev_init_qos(struct device *dev, void *data);
+static int msm_bus_dev_sbm_config(struct device *dev, bool enable);
 
 static struct list_head bcm_query_list_inorder[VCD_MAX_CNT];
 static struct msm_bus_node_device_type *cur_rsc;
 static bool init_time = true;
+
+struct msm_bus_rsc_client {
+	uint32_t rsc_id;
+	struct device *client;
+};
+
+struct msm_bus_rsc_client rsc_clients[MSM_BUS_RSC_COUNT];
 
 struct bcm_db {
 	uint32_t unit_size;
@@ -100,7 +105,7 @@ ssize_t bw_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
-DEVICE_ATTR(bw, 0600, bw_show, bw_store);
+DEVICE_ATTR_RW(bw);
 
 struct static_rules_type {
 	int num_rules;
@@ -267,7 +272,6 @@ static int tcs_cmd_gen(struct msm_bus_node_device_type *cur_bcm,
 
 	cmd->addr = cur_bcm->bcmdev->addr;
 	cmd->data = BCM_TCS_CMD(commit, valid, vec_a, vec_b);
-	cmd->complete = commit;
 
 	return ret;
 }
@@ -300,13 +304,13 @@ static int tcs_cmd_list_gen(int *n_active,
 				cur_bcm->node_vec[ACTIVE_CTX].vec_a == 0 &&
 				cur_bcm->node_vec[DUAL_CTX].vec_b == 0 &&
 				cur_bcm->node_vec[ACTIVE_CTX].vec_b == 0 &&
-				init_time == true)) {
+				init_time)) {
 				if (last_tcs != -1 &&
 					list_is_last(&cur_bcm->link,
 						&cur_bcm_clist[i])) {
 					cmdlist_active[last_tcs].data |=
 						BCM_TCS_CMD_COMMIT_MASK;
-					cmdlist_active[last_tcs].complete
+					cmdlist_active[last_tcs].wait
 								= true;
 				}
 				continue;
@@ -315,6 +319,7 @@ static int tcs_cmd_list_gen(int *n_active,
 			commit = false;
 			if (list_is_last(&cur_bcm->link,
 						&cur_bcm_clist[i])) {
+				cmdlist_active[k].wait = true;
 				commit = true;
 				idx++;
 			}
@@ -338,22 +343,26 @@ static int tcs_cmd_list_gen(int *n_active,
 			continue;
 		list_for_each_entry(cur_bcm, &cur_bcm_clist[i], link) {
 			commit = false;
-			if ((cur_bcm->node_vec[DUAL_CTX].vec_a ==
-				cur_bcm->node_vec[ACTIVE_CTX].vec_a) &&
-				(cur_bcm->node_vec[DUAL_CTX].vec_b ==
-				cur_bcm->node_vec[ACTIVE_CTX].vec_b)) {
-				if (last_tcs != -1 &&
-					list_is_last(&cur_bcm->link,
-					&cur_bcm_clist[i])) {
-					cmdlist_wake[last_tcs].data |=
-						BCM_TCS_CMD_COMMIT_MASK;
-					cmdlist_sleep[last_tcs].data |=
-						BCM_TCS_CMD_COMMIT_MASK;
-					cmdlist_wake[last_tcs].complete = true;
-					cmdlist_sleep[last_tcs].complete = true;
-					idx++;
+			if (cur_rsc->node_info->id != MSM_BUS_RSC_DISP) {
+				if ((cur_bcm->node_vec[DUAL_CTX].vec_a ==
+					cur_bcm->node_vec[ACTIVE_CTX].vec_a) &&
+					(cur_bcm->node_vec[DUAL_CTX].vec_b ==
+					cur_bcm->node_vec[ACTIVE_CTX].vec_b)) {
+					if (last_tcs != -1 &&
+						list_is_last(&cur_bcm->link,
+						&cur_bcm_clist[i])) {
+						cmdlist_wake[last_tcs].data |=
+							BCM_TCS_CMD_COMMIT_MASK;
+						cmdlist_sleep[last_tcs].data |=
+							BCM_TCS_CMD_COMMIT_MASK;
+						cmdlist_wake[last_tcs].wait =
+							true;
+						cmdlist_sleep[last_tcs].wait =
+							true;
+						idx++;
+					}
+					continue;
 				}
-				continue;
 			}
 			last_tcs = k;
 			n_sleep[idx]++;
@@ -364,12 +373,14 @@ static int tcs_cmd_list_gen(int *n_active,
 				idx++;
 			}
 
+			if (cur_rsc->node_info->id == MSM_BUS_RSC_DISP) {
+				cmdlist_wake[last_tcs].wait = false;
+				cmdlist_sleep[last_tcs].wait = false;
+			}
+
 			tcs_cmd_gen(cur_bcm, &cmdlist_wake[k],
 				cur_bcm->node_vec[ACTIVE_CTX].vec_a,
 				cur_bcm->node_vec[ACTIVE_CTX].vec_b, commit);
-
-			if (cur_rsc->rscdev->req_state == RPMH_AWAKE_STATE)
-				commit = false;
 
 			tcs_cmd_gen(cur_bcm, &cmdlist_sleep[k],
 				cur_bcm->node_vec[DUAL_CTX].vec_a,
@@ -435,12 +446,13 @@ static int bcm_clist_add(struct msm_bus_node_device_type *cur_dev)
 			goto exit_bcm_clist_add;
 
 		if (!cur_rsc)
-			cur_rsc = to_msm_bus_node(cur_bcm->node_info->
-								rsc_devs[0]);
+			cur_rsc = to_msm_bus_node(
+					cur_bcm->node_info->rsc_devs[0]);
 
 		if (!cur_bcm->dirty) {
 			list_add_tail(&cur_bcm->link,
 					&cur_rsc->rscdev->bcm_clist[cur_vcd]);
+			msm_bus_dbg_add_bcm(cur_bcm);
 			cur_bcm->dirty = true;
 		}
 		cur_bcm->updated = false;
@@ -448,6 +460,23 @@ static int bcm_clist_add(struct msm_bus_node_device_type *cur_dev)
 
 exit_bcm_clist_add:
 	return ret;
+}
+
+static void tcs_cmd_n_shrink(int *n)
+{
+	int i = 0, j = 0, sum = 0;
+
+	do {
+		if (sum + n[i] > MAX_RPMH_PAYLOAD) {
+			n[j] = sum;
+			sum = 0;
+			j++;
+		}
+		sum += n[i];
+	} while (n[i++]);
+
+	n[j] = sum;
+	n[j+1] = 0;
 }
 
 static int bcm_query_list_add(struct msm_bus_node_device_type *cur_dev)
@@ -464,9 +493,11 @@ static int bcm_query_list_add(struct msm_bus_node_device_type *cur_dev)
 		cur_bcm = to_msm_bus_node(cur_dev->node_info->bcm_devs[i]);
 		cur_vcd = cur_bcm->bcmdev->clk_domain;
 
-		if (!cur_bcm->query_dirty)
+		if (!cur_bcm->query_dirty) {
 			list_add_tail(&cur_bcm->query_link,
 					&bcm_query_list_inorder[cur_vcd]);
+			cur_bcm->query_dirty = true;
+		}
 	}
 
 exit_bcm_query_list_add:
@@ -489,8 +520,9 @@ static int bcm_clist_clean(struct msm_bus_node_device_type *cur_dev)
 			cur_bcm->node_vec[ACTIVE_CTX].vec_a == 0 &&
 			cur_bcm->node_vec[DUAL_CTX].vec_b == 0 &&
 			cur_bcm->node_vec[ACTIVE_CTX].vec_b == 0 &&
-			init_time == false) {
+			!init_time) {
 			cur_bcm->dirty = false;
+			msm_bus_dbg_remove_bcm(cur_bcm);
 			list_del_init(&cur_bcm->link);
 		}
 	}
@@ -529,7 +561,7 @@ int msm_bus_commit_data(struct list_head *clist)
 	struct tcs_cmd *cmdlist_active = NULL;
 	struct tcs_cmd *cmdlist_wake = NULL;
 	struct tcs_cmd *cmdlist_sleep = NULL;
-	struct rpmh_client *cur_mbox = NULL;
+	struct device *cur_mbox = NULL;
 	struct list_head *cur_bcm_clist = NULL;
 	int n_active[VCD_MAX_CNT];
 	int n_wake[VCD_MAX_CNT];
@@ -545,6 +577,8 @@ int msm_bus_commit_data(struct list_head *clist)
 
 	list_for_each_entry_safe(node, node_tmp, clist, link) {
 		bcm_clist_add(node);
+		if (!init_time)
+			msm_bus_dev_sbm_config(&node->dev, false);
 	}
 
 	if (!cur_rsc) {
@@ -578,7 +612,7 @@ int msm_bus_commit_data(struct list_head *clist)
 				cur_bcm->node_vec[ACTIVE_CTX].vec_a == 0 &&
 				cur_bcm->node_vec[DUAL_CTX].vec_b == 0 &&
 				cur_bcm->node_vec[ACTIVE_CTX].vec_b == 0 &&
-				init_time == true))
+				init_time))
 				continue;
 			cnt_active++;
 		}
@@ -591,17 +625,21 @@ int msm_bus_commit_data(struct list_head *clist)
 	bcm_cnt = tcs_cmd_list_gen(n_active, n_wake, n_sleep, cmdlist_active,
 				cmdlist_wake, cmdlist_sleep, cur_bcm_clist);
 
+	tcs_cmd_n_shrink(n_active);
+	tcs_cmd_n_shrink(n_wake);
+	tcs_cmd_n_shrink(n_sleep);
+
 	ret = rpmh_invalidate(cur_mbox);
 	if (ret)
 		MSM_BUS_ERR("%s: Error invalidating mbox: %d\n",
 						__func__, ret);
 
-	if (cur_rsc->rscdev->req_state == RPMH_AWAKE_STATE) {
-		ret = rpmh_write(cur_mbox, cur_rsc->rscdev->req_state,
-						cmdlist_active, cnt_active);
+	if (cur_rsc->node_info->id == MSM_BUS_RSC_DISP) {
+		ret = rpmh_write_batch(cur_mbox, cur_rsc->rscdev->req_state,
+						cmdlist_active, n_active);
 		/*
-		 * Ignore -EBUSY from rpmh_write if it's an AWAKE_STATE
-		 * request since AWAKE requests are invalid when
+		 * Ignore -EBUSY from rpmh_write if it's an AMC
+		 * request to Display RSC which are invalid when
 		 * the display RSC is in solver mode and the bus driver
 		 * does not know the current state of the display RSC.
 		 */
@@ -615,14 +653,14 @@ int msm_bus_commit_data(struct list_head *clist)
 			MSM_BUS_ERR("%s: error sending active/awake sets: %d\n",
 						__func__, ret);
 	}
-	if (cnt_wake) {
+	if (cnt_wake || (cur_rsc->node_info->id == MSM_BUS_RSC_DISP)) {
 		ret = rpmh_write_batch(cur_mbox, RPMH_WAKE_ONLY_STATE,
 							cmdlist_wake, n_wake);
 		if (ret)
 			MSM_BUS_ERR("%s: error sending wake sets: %d\n",
 							__func__, ret);
 	}
-	if (cnt_sleep) {
+	if (cnt_sleep || (cur_rsc->node_info->id == MSM_BUS_RSC_DISP)) {
 		ret = rpmh_write_batch(cur_mbox, RPMH_SLEEP_STATE,
 							cmdlist_sleep, n_sleep);
 		if (ret)
@@ -633,11 +671,13 @@ int msm_bus_commit_data(struct list_head *clist)
 	list_for_each_entry_safe(node, node_tmp, clist, link) {
 		if (unlikely(node->node_info->defer_qos))
 			msm_bus_dev_init_qos(&node->dev, NULL);
+		msm_bus_dev_sbm_config(&node->dev, true);
 	}
 
 exit_msm_bus_commit_data:
 	list_for_each_entry_safe(node, node_tmp, clist, link) {
-		bcm_clist_clean(node);
+		if (cur_rsc->node_info->id != MSM_BUS_RSC_DISP)
+			bcm_clist_clean(node);
 		node->dirty = false;
 		list_del_init(&node->link);
 	}
@@ -687,45 +727,17 @@ static void bcm_commit_single_req(struct msm_bus_node_device_type *cur_bcm,
 					uint64_t vec_a, uint64_t vec_b)
 {
 	struct msm_bus_node_device_type *cur_rsc = NULL;
-	struct rpmh_client *cur_mbox = NULL;
-	struct tcs_cmd *cmd_active = NULL;
+	struct device *cur_mbox = NULL;
+	struct tcs_cmd cmd_active;
 
 	if (!cur_bcm->node_info->num_rsc_devs)
-		return;
-
-	cmd_active = kzalloc(sizeof(struct tcs_cmd), GFP_KERNEL);
-
-	if (!cmd_active)
 		return;
 
 	cur_rsc = to_msm_bus_node(cur_bcm->node_info->rsc_devs[0]);
 	cur_mbox = cur_rsc->rscdev->mbox;
 
-	tcs_cmd_gen(cur_bcm, cmd_active, vec_a, vec_b, true);
-	rpmh_write_single(cur_mbox, RPMH_ACTIVE_ONLY_STATE,
-					cmd_active->addr, cmd_active->data);
-
-	kfree(cmd_active);
-}
-
-void msm_bus_commit_single(struct device *dev)
-{
-	struct msm_bus_node_device_type *bus_dev;
-	struct msm_bus_node_device_type *bcm_dev;
-
-	if (!dev)
-		return;
-
-	bus_dev = to_msm_bus_node(dev);
-	if (!bus_dev)
-		return;
-
-	bcm_dev = to_msm_bus_node(bus_dev->node_info->bcm_devs[0]);
-	if (!bcm_dev)
-		return;
-
-	bcm_commit_single_req(bcm_dev, bcm_dev->node_vec[DUAL_CTX].vec_a,
-				bcm_dev->node_vec[DUAL_CTX].vec_b);
+	tcs_cmd_gen(cur_bcm, &cmd_active, vec_a, vec_b, true);
+	rpmh_write(cur_mbox, RPMH_ACTIVE_ONLY_STATE, &cmd_active, 1);
 }
 
 void *msm_bus_realloc_devmem(struct device *dev, void *p, size_t old_size,
@@ -988,7 +1000,6 @@ static int msm_bus_dev_init_qos(struct device *dev, void *data)
 
 				bus_node_info->fabdev->noc_ops.qos_init(
 					node_dev,
-					bus_node_info,
 					bus_node_info->fabdev->qos_base,
 					bus_node_info->fabdev->base_offset,
 					bus_node_info->fabdev->qos_off,
@@ -1002,6 +1013,86 @@ static int msm_bus_dev_init_qos(struct device *dev, void *data)
 				__func__, node_dev->node_info->id);
 	}
 exit_init_qos:
+	return ret;
+}
+
+static int msm_bus_dev_sbm_config(struct device *dev, bool enable)
+{
+	int ret = 0, idx = 0;
+	struct msm_bus_node_device_type *node_dev = NULL;
+	struct msm_bus_node_device_type *fab_dev = NULL;
+
+	node_dev = to_msm_bus_node(dev);
+	if (!node_dev) {
+		MSM_BUS_ERR("%s: Unable to get node device info", __func__);
+		return -ENXIO;
+	}
+
+	if ((node_dev->node_bw[DUAL_CTX].sum_ab ||
+		node_dev->node_bw[DUAL_CTX].max_ib ||
+		!node_dev->is_connected) && !enable)
+		return 0;
+	else if (((!node_dev->node_bw[DUAL_CTX].sum_ab &&
+		!node_dev->node_bw[DUAL_CTX].max_ib) ||
+		node_dev->is_connected) && enable)
+		return 0;
+
+	if (enable) {
+		for (idx = 0; idx < node_dev->num_regs; idx++) {
+			if (!node_dev->node_regs[idx].reg)
+				node_dev->node_regs[idx].reg =
+				devm_regulator_get(dev,
+				node_dev->node_regs[idx].name);
+
+			if ((IS_ERR_OR_NULL(node_dev->node_regs[idx].reg)))
+				return -ENXIO;
+			ret = regulator_enable(node_dev->node_regs[idx].reg);
+			if (ret) {
+				MSM_BUS_ERR("%s: Failed to enable reg:%s\n",
+				__func__, node_dev->node_regs[idx].name);
+				return ret;
+			}
+		}
+		node_dev->is_connected = true;
+	}
+
+	if (node_dev->node_info->num_disable_ports) {
+		fab_dev = to_msm_bus_node(node_dev->node_info->bus_device);
+		if (!fab_dev) {
+			MSM_BUS_ERR("%s: Unable to get bus device info for %d",
+				__func__,
+				node_dev->node_info->id);
+			return -ENXIO;
+		}
+
+		if (fab_dev->fabdev &&
+				fab_dev->fabdev->noc_ops.sbm_config) {
+			ret = fab_dev->fabdev->noc_ops.sbm_config(
+				node_dev,
+				fab_dev->fabdev->qos_base,
+				fab_dev->fabdev->sbm_offset,
+				enable);
+		}
+	}
+
+	if (!enable) {
+		for (idx = 0; idx < node_dev->num_regs; idx++) {
+			if (!node_dev->node_regs[idx].reg)
+				node_dev->node_regs[idx].reg =
+				devm_regulator_get(dev,
+					node_dev->node_regs[idx].name);
+
+			if ((IS_ERR_OR_NULL(node_dev->node_regs[idx].reg)))
+				return -ENXIO;
+			ret = regulator_disable(node_dev->node_regs[idx].reg);
+			if (ret) {
+				MSM_BUS_ERR("%s: Failed to disable reg:%s\n",
+				__func__, node_dev->node_regs[idx].name);
+				return ret;
+			}
+		}
+		node_dev->is_connected = false;
+	}
 	return ret;
 }
 
@@ -1041,6 +1132,7 @@ static int msm_bus_fabric_init(struct device *dev,
 	fabdev->qos_freq = pdata->fabdev->qos_freq;
 	fabdev->bus_type = pdata->fabdev->bus_type;
 	fabdev->bypass_qos_prg = pdata->fabdev->bypass_qos_prg;
+	fabdev->sbm_offset = pdata->fabdev->sbm_offset;
 	msm_bus_fab_init_noc_ops(node_dev);
 
 	fabdev->qos_base = devm_ioremap(dev,
@@ -1081,18 +1173,16 @@ static int msm_bus_bcm_init(struct device *dev,
 
 	node_dev->bcmdev = bcmdev;
 	bcmdev->name = pdata->bcmdev->name;
-
-	if (!cmd_db_get_aux_data_len(bcmdev->name)) {
+	if (!cmd_db_read_aux_data_len(bcmdev->name)) {
 		MSM_BUS_ERR("%s: Error getting bcm info, bcm:%s",
 			__func__, bcmdev->name);
 		ret = -ENXIO;
 		goto exit_bcm_init;
 	}
 
-	cmd_db_get_aux_data(bcmdev->name, (u8 *)&aux_data,
+	cmd_db_read_aux_data(bcmdev->name, (u8 *)&aux_data,
 						sizeof(struct bcm_db));
-
-	bcmdev->addr = cmd_db_get_addr(bcmdev->name);
+	bcmdev->addr = cmd_db_read_addr(bcmdev->name);
 	bcmdev->width = (uint32_t)aux_data.width;
 	bcmdev->clk_domain = aux_data.clk_domain;
 	bcmdev->unit_size = aux_data.unit_size;
@@ -1100,9 +1190,8 @@ static int msm_bus_bcm_init(struct device *dev,
 	bcmdev->num_bus_devs = 0;
 
 	// Add way to count # of VCDs, initialize LL
-	for (i = 0; i < VCD_MAX_CNT; i++) {
+	for (i = 0; i < VCD_MAX_CNT; i++)
 		INIT_LIST_HEAD(&bcm_query_list_inorder[i]);
-	}
 
 exit_bcm_init:
 	return ret;
@@ -1132,12 +1221,19 @@ static int msm_bus_rsc_init(struct platform_device *pdev,
 
 	node_dev->rscdev = rscdev;
 	rscdev->req_state = pdata->rscdev->req_state;
-	rscdev->mbox = rpmh_get_byname(pdev, node_dev->node_info->name);
 
-	if (IS_ERR_OR_NULL(rscdev->mbox)) {
-		MSM_BUS_ERR("%s: Failed to get mbox:%s", __func__,
-						node_dev->node_info->name);
+	for (i = 0; i < MSM_BUS_RSC_COUNT; i++) {
+		if (rsc_clients[i].rsc_id == node_dev->node_info->id) {
+			rscdev->mbox = rsc_clients[i].client;
+
+			if (IS_ERR_OR_NULL(rscdev->mbox)) {
+				MSM_BUS_ERR("%s: Failed to get mbox:%s",
+					__func__, node_dev->node_info->name);
+			}
+			break;
+		}
 	}
+
 
 	// Add way to count # of VCDs, initialize LL
 	for (i = 0; i < VCD_MAX_CNT; i++)
@@ -1226,10 +1322,8 @@ static int msm_bus_init_clk(struct device *bus_dev,
 		node_dev->node_qos_clks = devm_kzalloc(bus_dev,
 			(node_dev->num_node_qos_clks * sizeof(struct nodeclk)),
 			GFP_KERNEL);
-		if (!node_dev->node_qos_clks) {
-			dev_err(bus_dev, "Failed to alloc memory for qos clk");
+		if (!node_dev->node_qos_clks)
 			return -ENOMEM;
-		}
 
 		for (i = 0; i < pdata->num_node_qos_clks; i++) {
 			node_dev->node_qos_clks[i].clk =
@@ -1294,6 +1388,8 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 	node_info->num_bcm_devs = pdata_node_info->num_bcm_devs;
 	node_info->num_rsc_devs = pdata_node_info->num_rsc_devs;
 	node_info->num_qports = pdata_node_info->num_qports;
+	node_info->num_disable_ports = pdata_node_info->num_disable_ports;
+	node_info->disable_ports = pdata_node_info->disable_ports;
 	node_info->virt_dev = pdata_node_info->virt_dev;
 	node_info->is_fab_dev = pdata_node_info->is_fab_dev;
 	node_info->is_bcm_dev = pdata_node_info->is_bcm_dev;
@@ -1381,10 +1477,10 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		goto exit_copy_node_info;
 	}
 
-	node_info->black_listed_connections = devm_kzalloc(bus_dev,
+	node_info->bl_cons = devm_kzalloc(bus_dev,
 			pdata_node_info->num_blist * sizeof(int),
 			GFP_KERNEL);
-	if (!node_info->black_listed_connections) {
+	if (!node_info->bl_cons) {
 		MSM_BUS_ERR("%s:Bus black list connections alloc failed\n",
 					__func__);
 		devm_kfree(bus_dev, node_info->black_connections);
@@ -1394,8 +1490,8 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		goto exit_copy_node_info;
 	}
 
-	memcpy(node_info->black_listed_connections,
-		pdata_node_info->black_listed_connections,
+	memcpy(node_info->bl_cons,
+		pdata_node_info->bl_cons,
 		sizeof(int) * pdata_node_info->num_blist);
 
 	node_info->bcm_devs = devm_kzalloc(bus_dev,
@@ -1453,7 +1549,7 @@ static int msm_bus_copy_node_info(struct msm_bus_node_device_type *pdata,
 		MSM_BUS_ERR("%s:Bus qport allocation failed\n", __func__);
 		devm_kfree(bus_dev, node_info->dev_connections);
 		devm_kfree(bus_dev, node_info->connections);
-		devm_kfree(bus_dev, node_info->black_listed_connections);
+		devm_kfree(bus_dev, node_info->bl_cons);
 		ret = -ENOMEM;
 		goto exit_copy_node_info;
 	}
@@ -1474,9 +1570,9 @@ static struct device *msm_bus_device_init(
 	struct msm_bus_node_info_type *node_info = NULL;
 	int ret = -ENODEV, i = 0;
 
-	/**
-	* Init here so we can use devm calls
-	*/
+	/*
+	 * Init here so we can use devm calls
+	 */
 
 	bus_node = kzalloc(sizeof(struct msm_bus_node_device_type), GFP_KERNEL);
 	if (!bus_node) {
@@ -1514,6 +1610,9 @@ static struct device *msm_bus_device_init(
 					pdata->qos_bcms[i].vec.vec_b;
 		}
 	}
+	bus_node->num_regs = pdata->num_regs;
+	if (bus_node->num_regs)
+		bus_node->node_regs = pdata->node_regs;
 
 	bus_dev->of_node = pdata->of_node;
 
@@ -1600,14 +1699,12 @@ static int msm_bus_setup_dev_conn(struct device *bus_dev, void *data)
 	for (j = 0; j < bus_node->node_info->num_blist; j++) {
 		bus_node->node_info->black_connections[j] =
 			bus_find_device(&msm_bus_type, NULL,
-				(void *)&bus_node->node_info->
-				black_listed_connections[j],
+				(void *)&bus_node->node_info->bl_cons[j],
 				msm_bus_device_match_adhoc);
 
 		if (!bus_node->node_info->black_connections[j]) {
 			MSM_BUS_ERR("%s: Error finding conn %d for device %d\n",
-				__func__, bus_node->node_info->
-				black_listed_connections[j],
+				__func__, bus_node->node_info->bl_cons[j],
 				bus_node->node_info->id);
 			ret = -ENODEV;
 			goto exit_setup_dev_conn;
@@ -1710,8 +1807,8 @@ static int msm_bus_device_probe(struct platform_device *pdev)
 	if (pdev->dev.of_node)
 		pdata = msm_bus_of_to_pdata(pdev);
 	else {
-		pdata = (struct msm_bus_device_node_registration *)pdev->
-			dev.platform_data;
+		pdata = (struct msm_bus_device_node_registration *)
+			pdev->dev.platform_data;
 	}
 
 	MSM_BUS_ERR("msm_bus: DT Parsing complete");
@@ -1830,6 +1927,43 @@ int msm_bus_device_rules_remove(struct platform_device *pdev)
 	return 0;
 }
 
+static int msm_bus_rsc_probe(struct platform_device *pdev)
+{
+	int i = 0;
+	int ret = 0;
+	uint32_t rsc_id = 0;
+
+	ret = of_property_read_u32(pdev->dev.of_node, "qcom,msm-bus-id",
+								&rsc_id);
+	if (ret) {
+		MSM_BUS_ERR("unable to find msm bus id\n");
+		return ret;
+	}
+
+	for (i = 0; i < MSM_BUS_RSC_COUNT; i++) {
+		if (!rsc_clients[i].rsc_id) {
+			rsc_clients[i].rsc_id = rsc_id;
+			rsc_clients[i].client = &pdev->dev;
+			if (IS_ERR_OR_NULL(rsc_clients[i].client)) {
+				rsc_clients[i].rsc_id = 0;
+				rsc_clients[i].client = NULL;
+			}
+			break;
+		}
+	}
+	return 0;
+}
+
+int msm_bus_rsc_remove(struct platform_device *pdev)
+{
+	int i;
+
+	for (i = 0; i < MSM_BUS_RSC_COUNT; i++) {
+		rsc_clients[i].rsc_id = 0;
+		rsc_clients[i].client = NULL;
+	}
+	return 0;
+}
 
 static const struct of_device_id rules_match[] = {
 	{.compatible = "qcom,msm-bus-static-bw-rules"},
@@ -1841,7 +1975,6 @@ static struct platform_driver msm_bus_rules_driver = {
 	.remove = msm_bus_device_rules_remove,
 	.driver = {
 		.name = "msm_bus_rules_device",
-		.owner = THIS_MODULE,
 		.of_match_table = rules_match,
 	},
 };
@@ -1856,10 +1989,35 @@ static struct platform_driver msm_bus_device_driver = {
 	.remove = msm_bus_device_remove,
 	.driver = {
 		.name = "msm_bus_device",
-		.owner = THIS_MODULE,
 		.of_match_table = fabric_match,
 	},
 };
+
+static const struct of_device_id rsc_match[] = {
+	{.compatible = "qcom,msm-bus-rsc"},
+	{}
+};
+
+static struct platform_driver msm_bus_rsc_driver = {
+	.probe = msm_bus_rsc_probe,
+	.remove = msm_bus_rsc_remove,
+	.driver = {
+		.name = "msm_bus_rsc",
+		.of_match_table = rsc_match,
+	},
+};
+
+int __init msm_bus_rsc_init_driver(void)
+{
+	int rc;
+
+	rc =  platform_driver_register(&msm_bus_rsc_driver);
+	if (rc)
+		MSM_BUS_ERR("Failed to register msm bus rsc device driver");
+
+	return rc;
+}
+
 
 int __init msm_bus_device_init_driver(void)
 {
@@ -1882,5 +2040,6 @@ int __init msm_bus_device_late_init(void)
 	init_time = false;
 	return commit_late_init_data(false);
 }
+core_initcall(msm_bus_rsc_init_driver);
 subsys_initcall(msm_bus_device_init_driver);
 late_initcall_sync(msm_bus_device_late_init);

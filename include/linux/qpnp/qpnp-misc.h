@@ -1,13 +1,5 @@
-/* Copyright (c) 2013-2014, 2017-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (c) 2013-2014, 2017, 2019-2020, The Linux Foundation. All rights reserved.
  */
 
 #ifndef __QPNP_MISC_H
@@ -52,7 +44,7 @@ int qpnp_misc_read_reg(struct device_node *node, u16 addr, u8 *val);
  *
  * @nb: pointer to the client's notifier handle
  *
- * This function returns 0 if the client is successfuly added to the
+ * This function returns 0 if the client is successfully added to the
  * notifer list.
  */
 int qpnp_misc_twm_notifier_register(struct notifier_block *nb);
@@ -62,7 +54,7 @@ int qpnp_misc_twm_notifier_register(struct notifier_block *nb);
  *
  * @nb: pointer to the client's notifier handle
  *
- * This function returns 0 if the client is successfuly removed from the
+ * This function returns 0 if the client is successfully removed from the
  * notifer list.
  */
 int qpnp_misc_twm_notifier_unregister(struct notifier_block *nb);

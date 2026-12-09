@@ -1,4 +1,6 @@
-/* Copyright (c) 2012-2018, 2020,2021 The Linux Foundation. All rights reserved.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -8,7 +10,6 @@
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- *
  */
 
 #ifndef _MSM_VIDC_INTERNAL_H_
@@ -37,16 +38,14 @@
 #include "vidc_hfi_api.h"
 
 #define MSM_VIDC_DRV_NAME "msm_vidc_driver"
-#define MSM_VIDC_VERSION KERNEL_VERSION(0, 0, 1)
+//#define MSM_VIDC_VERSION KERNEL_VERSION(0, 0, 1)
 #define MAX_DEBUGFS_NAME 50
 #define DEFAULT_TIMEOUT 3
-#define DEFAULT_HEIGHT 480
-#define DEFAULT_WIDTH 720
+#define DEFAULT_HEIGHT 1088
+#define DEFAULT_WIDTH 1920
 #define MIN_SUPPORTED_WIDTH 32
 #define MIN_SUPPORTED_HEIGHT 32
 #define DEFAULT_FPS 15
-#define HD_WIDTH 1920
-#define HD_HEIGHT 1088
 
 /* Maintains the number of FTB's between each FBD over a window */
 #define DCVS_FTB_WINDOW 32
@@ -127,6 +126,7 @@ static inline void DEINIT_MSM_VIDC_LIST(struct msm_vidc_list *mlist)
 {
 	mutex_destroy(&mlist->lock);
 }
+
 enum buffer_owner {
 	DRIVER,
 	FIRMWARE,
@@ -142,7 +142,7 @@ struct eos_buf {
 struct internal_buf {
 	struct list_head list;
 	enum hal_buffer buffer_type;
-	struct msm_smem *handle;
+	struct msm_smem smem;
 	enum buffer_owner buffer_ownership;
 };
 
@@ -262,7 +262,6 @@ struct msm_vidc_core {
 	u32 dec_codec_supported;
 	u32 codec_count;
 	struct msm_vidc_capability *capabilities;
-	struct delayed_work fw_unload_work;
 	bool smmu_fault_handled;
 };
 
@@ -284,7 +283,6 @@ struct msm_vidc_inst {
 	struct msm_vidc_list eosbufs;
 	struct msm_vidc_list registeredbufs;
 	struct buffer_requirements buff_req;
-	void *mem_client;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct completion completions[SESSION_MSG_END - SESSION_MSG_START + 1];
 	struct v4l2_ctrl **cluster;
@@ -342,6 +340,15 @@ int msm_vidc_check_session_supported(struct msm_vidc_inst *inst);
 int msm_vidc_check_scaling_supported(struct msm_vidc_inst *inst);
 void msm_vidc_queue_v4l2_event(struct msm_vidc_inst *inst, int event_type);
 
+struct msm_vidc_format_constraint {
+	u32 fourcc;
+	u32 num_planes;
+	u32 y_max_stride;
+	u32 y_buffer_alignment;
+	u32 uv_max_stride;
+	u32 uv_buffer_alignment;
+};
+
 struct crop_info {
 	u32 nLeft;
 	u32 nTop;
@@ -358,8 +365,8 @@ struct buffer_info {
 	int buff_off[VIDEO_MAX_PLANES];
 	int size[VIDEO_MAX_PLANES];
 	unsigned long uvaddr[VIDEO_MAX_PLANES];
-	ion_phys_addr_t device_addr[VIDEO_MAX_PLANES];
-	struct msm_smem *handle[VIDEO_MAX_PLANES];
+	phys_addr_t device_addr[VIDEO_MAX_PLANES];
+	struct msm_smem smem[VIDEO_MAX_PLANES];
 	enum v4l2_memory memory;
 	u32 v4l2_index;
 	bool pending_deletion;
@@ -373,10 +380,14 @@ struct buffer_info {
 };
 
 struct buffer_info *device_to_uvaddr(struct msm_vidc_list *buf_list,
-				ion_phys_addr_t device_addr);
+				phys_addr_t device_addr);
 int buf_ref_get(struct msm_vidc_inst *inst, struct buffer_info *binfo);
 int buf_ref_put(struct msm_vidc_inst *inst, struct buffer_info *binfo);
-int output_buffer_cache_invalidate(struct msm_vidc_inst *inst,
+
+int qbuf_cache_operations(struct msm_vidc_inst *inst,
+				struct buffer_info *binfo);
+int dqbuf_cache_operations(struct msm_vidc_inst *inst,
+				struct v4l2_buffer *b,
 				struct buffer_info *binfo);
 int qbuf_dynamic_buf(struct msm_vidc_inst *inst,
 			struct buffer_info *binfo);
@@ -384,20 +395,24 @@ int unmap_and_deregister_buf(struct msm_vidc_inst *inst,
 			struct buffer_info *binfo);
 
 void msm_comm_handle_thermal_event(void);
-void *msm_smem_new_client(enum smem_type mtype,
-		void *platform_resources, enum session_type stype);
-struct msm_smem *msm_smem_alloc(void *clt, size_t size, u32 align, u32 flags,
-		enum hal_buffer buffer_type, int map_kernel);
-void msm_smem_free(void *clt, struct msm_smem *mem);
-void msm_smem_delete_client(void *clt);
-int msm_smem_cache_operations(void *clt, struct msm_smem *mem,
-		enum smem_cache_ops);
-struct msm_smem *msm_smem_user_to_kernel(void *clt, int fd, u32 offset,
-				enum hal_buffer buffer_type);
-struct context_bank_info *msm_smem_get_context_bank(void *clt,
-		bool is_secure, enum hal_buffer buffer_type);
-void msm_vidc_fw_unload_handler(struct work_struct *work);
-bool msm_smem_compare_buffers(void *clt, int fd, void *priv);
+int msm_smem_alloc(size_t size, u32 align, u32 flags,
+		enum hal_buffer buffer_type, int map_kernel,
+		void  *res, u32 session_type, struct msm_smem *smem);
+int msm_smem_free(struct msm_smem *mem);
+int msm_smem_cache_operations(struct dma_buf *dbuf,
+		enum smem_cache_ops, unsigned long offset, unsigned long size);
+struct context_bank_info *msm_smem_get_context_bank(u32 session_type,
+	bool is_secure, struct msm_vidc_platform_resources *res,
+	enum hal_buffer buffer_type);
+int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem);
+int msm_smem_unmap_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem);
+struct dma_buf *msm_smem_get_dma_buf(int fd);
+void msm_smem_put_dma_buf(void *dma_buf);
+bool msm_smem_compare_buffers(int fd, void *dma_buf);
+struct msm_smem *msm_smem_user_to_kernel(struct msm_vidc_inst *inst,
+		int fd, u32 offset,
+		u32 size, enum hal_buffer buffer_type);
+
 /* XXX: normally should be in msm_vidc.h, but that's meant for public APIs,
  * whereas this is private
  */

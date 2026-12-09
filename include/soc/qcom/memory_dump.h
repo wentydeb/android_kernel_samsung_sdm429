@@ -1,13 +1,6 @@
-/* Copyright (c) 2012, 2014-2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2012, 2014-2017, 2019, 2021, The Linux Foundation. All rights reserved.
  */
 
 #ifndef __MSM_MEMORY_DUMP_H
@@ -83,12 +76,12 @@ enum msm_dump_data_ids {
 	MSM_DUMP_DATA_RPM = 0xEA,
 	MSM_DUMP_DATA_SCANDUMP = 0xEB,
 	MSM_DUMP_DATA_RPMH = 0xEC,
-	MSM_DUMP_DATA_FCM = 0xEE,
-	MSM_DUMP_DATA_POWER_REGS = 0xED,
 	MSM_DUMP_DATA_TMC_ETF = 0xF0,
-	MSM_DUMP_DATA_TPDM_SWAO_MCMB = 0xF2,
+	MSM_DUMP_DATA_TMC_ETF_SWAO = 0xF1,
+	MSM_DUMP_DATA_TMC_REG = 0x100,
 	MSM_DUMP_DATA_TMC_ETR_REG = 0x100,
 	MSM_DUMP_DATA_TMC_ETF_REG = 0x101,
+	MSM_DUMP_DATA_TMC_ETF_SWAO_REG = 0x102,
 	MSM_DUMP_DATA_LOG_BUF = 0x110,
 	MSM_DUMP_DATA_LOG_BUF_FIRST_IDX = 0x111,
 	MSM_DUMP_DATA_SCANDUMP_PER_CPU = 0x130,
@@ -136,7 +129,8 @@ struct msm_mem_dump_vaddr_tbl {
 #ifdef CONFIG_QCOM_MEMORY_DUMP_V2
 extern int msm_dump_data_register(enum msm_dump_table_ids id,
 				  struct msm_dump_entry *entry);
-
+extern int msm_dump_data_register_nominidump(enum msm_dump_table_ids id,
+				  struct msm_dump_entry *entry);
 extern struct dump_vaddr_entry *get_msm_dump_ptr(enum msm_dump_data_ids id);
 #else
 static inline int msm_dump_data_register(enum msm_dump_table_ids id,
@@ -144,10 +138,10 @@ static inline int msm_dump_data_register(enum msm_dump_table_ids id,
 {
 	return -EINVAL;
 }
-
-static inline void *get_msm_dump_ptr(enum msm_dump_data_ids id)
+static inline int msm_dump_data_register_nominidump(enum msm_dump_table_ids id,
+					 struct msm_dump_entry *entry)
 {
-	return NULL;
+	return -EINVAL;
 }
 #endif
 

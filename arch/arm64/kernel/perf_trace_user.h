@@ -1,13 +1,6 @@
-/* Copyright (c) 2014,2017 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2014, 2017-2018, The Linux Foundation. All rights reserved.
  */
 #if !defined(_PERF_TRACE_USER_H_) || defined(TRACE_HEADER_MULTI_READ)
 #define _PERF_TRACE_USER_H_
@@ -66,16 +59,16 @@ TRACE_EVENT(perf_trace_user,
 		__entry->ctr4 = l1_cnts[4];
 		__entry->ctr5 = l1_cnts[5];
 		__assign_str(user_string, string);
-		),
+	),
 
-		TP_printk("CCNTR: %u, CTR0: %u, CTR1: %u, CTR2: %u, CTR3: %u, CTR4: %u, CTR5: %u, MSG=%s",
-				__entry->cctr,
-				__entry->ctr0, __entry->ctr1,
-				__entry->ctr2, __entry->ctr3,
-				__entry->ctr4, __entry->ctr5,
-				__get_str(user_string)
-			)
-	);
+	TP_printk("CCNTR: %u, CTR0: %u, CTR1: %u, CTR2: %u, CTR3: %u, CTR4: %u, CTR5: %u, MSG=%s",
+			__entry->cctr,
+			__entry->ctr0, __entry->ctr1,
+			__entry->ctr2, __entry->ctr3,
+			__entry->ctr4, __entry->ctr5,
+			__get_str(user_string)
+		)
+);
 
 #endif
 #undef TRACE_INCLUDE_PATH

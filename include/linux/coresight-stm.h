@@ -1,5 +1,9 @@
-#ifndef __LINUX_CORESIGHT_STM_H
-#define __LINUX_CORESIGHT_STM_H
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2011-2012, 2017, 2020 The Linux Foundation. All rights reserved.
+ */
+#ifndef __LINUX_CORESIGHT_STM_H_
+#define __LINUX_CORESIGHT_STM_H_
 
 #include <asm/local.h>
 #include <linux/stm.h>

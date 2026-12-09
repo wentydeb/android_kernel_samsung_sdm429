@@ -1,16 +1,10 @@
-/* Qti (or) Qualcomm Technologies Inc CE device driver.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Qti (or) Qualcomm Technologies Inc CE device driver.
  *
- * Copyright (c) 2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
  */
+
 #include <asm/dma-iommu.h>
 #include <linux/dma-mapping.h>
 #include <linux/list.h>
@@ -19,66 +13,25 @@
 #include "qcedev_smmu.h"
 #include "soc/qcom/secure_buffer.h"
 
-static bool compare_ion_buffers(struct qcedev_mem_client *mem_client,
-					struct ion_handle *hndl, int fd);
-
 static int qcedev_setup_context_bank(struct context_bank_info *cb,
 				struct device *dev)
 {
-	int rc = 0;
-	int secure_vmid = VMID_INVAL;
-	struct bus_type *bus;
-
 	if (!dev || !cb) {
 		pr_err("%s err: invalid input params\n", __func__);
 		return -EINVAL;
 	}
 	cb->dev = dev;
 
-	bus = cb->dev->bus;
-	if (IS_ERR_OR_NULL(bus)) {
-		pr_err("%s err: failed to get bus type\n", __func__);
-		rc = PTR_ERR(bus) ?: -ENODEV;
-		goto remove_cb;
+	if (!dev->dma_parms) {
+		dev->dma_parms = devm_kzalloc(dev,
+				sizeof(*dev->dma_parms), GFP_KERNEL);
+		if (!dev->dma_parms)
+			return -ENOMEM;
 	}
+	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
+	dma_set_seg_boundary(dev, (unsigned long)DMA_BIT_MASK(64));
 
-	cb->mapping = arm_iommu_create_mapping(bus, cb->start_addr, cb->size);
-	if (IS_ERR_OR_NULL(cb->mapping)) {
-		pr_err("%s err: failed to create mapping\n", __func__);
-		rc = PTR_ERR(cb->mapping) ?: -ENODEV;
-		goto remove_cb;
-	}
-
-	if (cb->is_secure) {
-		/* Hardcoded since we only have this vmid.*/
-		secure_vmid = VMID_CP_BITSTREAM;
-		rc = iommu_domain_set_attr(cb->mapping->domain,
-			DOMAIN_ATTR_SECURE_VMID, &secure_vmid);
-		if (rc) {
-			pr_err("%s err: programming secure vmid failed %s %d\n",
-				__func__, dev_name(dev), rc);
-			goto release_mapping;
-		}
-	}
-
-	rc = arm_iommu_attach_device(cb->dev, cb->mapping);
-	if (rc) {
-		pr_err("%s err: Failed to attach %s - %d\n",
-			__func__, dev_name(dev), rc);
-		goto release_mapping;
-	}
-
-	pr_info("%s Attached %s and create mapping\n", __func__, dev_name(dev));
-	pr_info("%s Context Bank name:%s, is_secure:%d, start_addr:%#x\n",
-			__func__, cb->name, cb->is_secure, cb->start_addr);
-	pr_info("%s size:%#x, dev:%pK, mapping:%pK\n", __func__, cb->size,
-			cb->dev, cb->mapping);
-	return rc;
-
-release_mapping:
-	arm_iommu_release_mapping(cb->mapping);
-remove_cb:
-	return rc;
+	return 0;
 }
 
 int qcedev_parse_context_bank(struct platform_device *pdev)
@@ -113,20 +66,6 @@ int qcedev_parse_context_bank(struct platform_device *pdev)
 	if (rc)
 		pr_debug("%s ERROR = Unable to read label\n", __func__);
 
-	rc = of_property_read_u32(np, "virtual-addr", &cb->start_addr);
-	if (rc) {
-		pr_err("%s err: cannot read virtual region addr %d\n",
-			__func__, rc);
-		goto err_setup_cb;
-	}
-
-	rc = of_property_read_u32(np, "virtual-size", &cb->size);
-	if (rc) {
-		pr_err("%s err: cannot read virtual region size %d\n",
-			__func__, rc);
-		goto err_setup_cb;
-	}
-
 	cb->is_secure = of_property_read_bool(np, "qcom,secure-context-bank");
 
 	rc = qcedev_setup_context_bank(cb, &pdev->dev);
@@ -138,49 +77,32 @@ int qcedev_parse_context_bank(struct platform_device *pdev)
 	return 0;
 
 err_setup_cb:
-	devm_kfree(&pdev->dev, cb);
 	list_del(&cb->list);
+	devm_kfree(&pdev->dev, cb);
 	return rc;
 }
 
 struct qcedev_mem_client *qcedev_mem_new_client(enum qcedev_mem_type mtype)
 {
 	struct qcedev_mem_client *mem_client = NULL;
-	struct ion_client *clnt = NULL;
 
-	switch (mtype) {
-	case MEM_ION:
-		clnt = msm_ion_client_create("qcedev_client");
-		if (!clnt)
-			pr_err("%s: err: failed to allocate ion client\n",
-				__func__);
-		break;
-
-	default:
+	if (mtype != MEM_ION) {
 		pr_err("%s: err: Mem type not supported\n", __func__);
+		goto err;
 	}
 
-	if (clnt) {
-		mem_client = kzalloc(sizeof(*mem_client), GFP_KERNEL);
-		if (!mem_client)
-			goto err;
-		mem_client->mtype = mtype;
-		mem_client->client = clnt;
-	}
+	mem_client = kzalloc(sizeof(*mem_client), GFP_KERNEL);
+	if (!mem_client)
+		goto err;
+	mem_client->mtype = mtype;
 
 	return mem_client;
-
 err:
-	if (clnt)
-		ion_client_destroy(clnt);
 	return NULL;
 }
 
 void qcedev_mem_delete_client(struct qcedev_mem_client *mem_client)
 {
-	if (mem_client && mem_client->client)
-		ion_client_destroy(mem_client->client);
-
 	kfree(mem_client);
 }
 
@@ -208,8 +130,6 @@ static int ion_map_buffer(struct qcedev_handle *qce_hndl,
 		struct qcedev_mem_client *mem_client, int fd,
 		unsigned int fd_size, struct qcedev_reg_buf_info *binfo)
 {
-	struct ion_client *clnt = mem_client->client;
-	struct ion_handle *hndl = NULL;
 	unsigned long ion_flags = 0;
 	int rc = 0;
 	struct dma_buf *buf = NULL;
@@ -221,14 +141,7 @@ static int ion_map_buffer(struct qcedev_handle *qce_hndl,
 	if (IS_ERR_OR_NULL(buf))
 		return -EINVAL;
 
-	hndl = ion_import_dma_buf(clnt, buf);
-	if (IS_ERR_OR_NULL(hndl)) {
-		pr_err("%s: err: invalid ion_handle\n", __func__);
-		rc = -ENOMEM;
-		goto import_buf_err;
-	}
-
-	rc = ion_handle_get_flags(clnt, hndl, &ion_flags);
+	rc = dma_buf_get_flags(buf, &ion_flags);
 	if (rc) {
 		pr_err("%s: err: failed to get ion flags: %d\n", __func__, rc);
 		goto map_err;
@@ -252,6 +165,7 @@ static int ion_map_buffer(struct qcedev_handle *qce_hndl,
 		}
 
 		/* Get the scatterlist for the given attachment */
+		attach->dma_map_attrs |= DMA_ATTR_DELAYED_UNMAP;
 		table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 		if (IS_ERR_OR_NULL(table)) {
 			rc = PTR_ERR(table) ?: -ENOMEM;
@@ -259,28 +173,15 @@ static int ion_map_buffer(struct qcedev_handle *qce_hndl,
 			goto map_table_err;
 		}
 
-		/* Map a scatterlist into an SMMU */
-		rc = msm_dma_map_sg_lazy(cb->dev, table->sgl, table->nents,
-				DMA_BIDIRECTIONAL, buf);
-		if (rc != table->nents) {
-			pr_err(
-				"%s: err: mapping failed with rc(%d), expected rc(%d)\n",
-				__func__, rc, table->nents);
-			rc = -ENOMEM;
-			goto map_sg_err;
-		}
-
 		if (table->sgl) {
-			binfo->ion_buf.iova = table->sgl->dma_address;
+			binfo->ion_buf.iova = sg_dma_address(table->sgl);
 			binfo->ion_buf.mapped_buf_size = sg_dma_len(table->sgl);
 			if (binfo->ion_buf.mapped_buf_size < fd_size) {
-				pr_err("%s: err: mapping failed, size mismatch",
+				pr_err("%s: err: mapping failed, size mismatch\n",
 						__func__);
 				rc = -ENOMEM;
 				goto map_sg_err;
 			}
-
-
 		} else {
 			pr_err("%s: err: sg list is NULL\n", __func__);
 			rc = -ENOMEM;
@@ -292,7 +193,7 @@ static int ion_map_buffer(struct qcedev_handle *qce_hndl,
 		binfo->ion_buf.mapping_info.table = table;
 		binfo->ion_buf.mapping_info.attach = attach;
 		binfo->ion_buf.mapping_info.buf = buf;
-		binfo->ion_buf.hndl = hndl;
+		binfo->ion_buf.ion_fd = fd;
 	} else {
 		pr_err("%s: err: smmu not enabled\n", __func__);
 		rc = -EIO;
@@ -306,9 +207,6 @@ map_sg_err:
 map_table_err:
 	dma_buf_detach(buf, attach);
 map_err:
-	if (hndl)
-		ion_free(clnt, hndl);
-import_buf_err:
 	dma_buf_put(buf);
 	return rc;
 }
@@ -317,19 +215,12 @@ static int ion_unmap_buffer(struct qcedev_handle *qce_hndl,
 		struct qcedev_reg_buf_info *binfo)
 {
 	struct dma_mapping_info *mapping_info = &binfo->ion_buf.mapping_info;
-	struct qcedev_mem_client *mem_client = qce_hndl->cntl->mem_client;
 
 	if (is_iommu_present(qce_hndl)) {
-		msm_dma_unmap_sg(mapping_info->dev, mapping_info->table->sgl,
-			 mapping_info->table->nents, DMA_BIDIRECTIONAL,
-			 mapping_info->buf);
 		dma_buf_unmap_attachment(mapping_info->attach,
 			mapping_info->table, DMA_BIDIRECTIONAL);
 		dma_buf_detach(mapping_info->buf, mapping_info->attach);
 		dma_buf_put(mapping_info->buf);
-
-		if (binfo->ion_buf.hndl)
-			ion_free(mem_client->client, binfo->ion_buf.hndl);
 
 	}
 	return 0;
@@ -339,7 +230,7 @@ static int qcedev_map_buffer(struct qcedev_handle *qce_hndl,
 		struct qcedev_mem_client *mem_client, int fd,
 		unsigned int fd_size, struct qcedev_reg_buf_info *binfo)
 {
-	int rc = 0;
+	int rc = -1;
 
 	switch (mem_client->mtype) {
 	case MEM_ION:
@@ -360,7 +251,7 @@ static int qcedev_unmap_buffer(struct qcedev_handle *qce_hndl,
 		struct qcedev_mem_client *mem_client,
 		struct qcedev_reg_buf_info *binfo)
 {
-	int rc = 0;
+	int rc = -1;
 
 	switch (mem_client->mtype) {
 	case MEM_ION:
@@ -375,32 +266,6 @@ static int qcedev_unmap_buffer(struct qcedev_handle *qce_hndl,
 		pr_err("%s: err: failed to unmap buffer\n", __func__);
 
 	return rc;
-}
-
-static bool compare_ion_buffers(struct qcedev_mem_client *mem_client,
-		struct ion_handle *hndl, int fd)
-{
-	bool match = false;
-	struct ion_handle *fd_hndl = NULL;
-	struct dma_buf *dma_buf;
-
-	dma_buf = dma_buf_get(fd);
-	if (IS_ERR_OR_NULL(dma_buf))
-		return false;
-
-	fd_hndl = ion_import_dma_buf(mem_client->client, dma_buf);
-	if (IS_ERR_OR_NULL(fd_hndl)) {
-		match = false;
-		goto err_exit;
-	}
-
-	match = fd_hndl == hndl ? true : false;
-
-	if (fd_hndl)
-		ion_free(mem_client->client, fd_hndl);
-err_exit:
-	dma_buf_put(dma_buf);
-	return match;
 }
 
 int qcedev_check_and_map_buffer(void *handle,
@@ -431,8 +296,8 @@ int qcedev_check_and_map_buffer(void *handle,
 	/* Check if the buffer fd is already mapped */
 	mutex_lock(&qce_hndl->registeredbufs.lock);
 	list_for_each_entry(temp, &qce_hndl->registeredbufs.list, list) {
-		found = compare_ion_buffers(mem_client, temp->ion_buf.hndl, fd);
-		if (found) {
+		if (temp->ion_buf.ion_fd == fd) {
+			found = true;
 			*vaddr = temp->ion_buf.iova;
 			mapped_size = temp->ion_buf.mapped_buf_size;
 			atomic_inc(&temp->ref_count);
@@ -518,10 +383,8 @@ int qcedev_check_and_unmap_buffer(void *handle, int fd)
 	mutex_lock(&qce_hndl->registeredbufs.lock);
 	list_for_each_entry_safe(binfo, dummy,
 		&qce_hndl->registeredbufs.list, list) {
-
-		found = compare_ion_buffers(mem_client,
-				binfo->ion_buf.hndl, fd);
-		if (found) {
+		if (binfo->ion_buf.ion_fd == fd) {
+			found = true;
 			atomic_dec(&binfo->ref_count);
 
 			/* Unmap only if there are no more references */
@@ -544,3 +407,39 @@ int qcedev_check_and_unmap_buffer(void *handle, int fd)
 
 	return 0;
 }
+
+int qcedev_unmap_all_buffers(void *handle)
+{
+	struct qcedev_reg_buf_info *binfo = NULL;
+	struct qcedev_mem_client *mem_client = NULL;
+	struct qcedev_handle *qce_hndl = handle;
+	struct list_head *pos;
+
+	if (!handle) {
+		pr_err("%s: err: invalid input arguments\n", __func__);
+		return -EINVAL;
+	}
+
+	if (!qce_hndl->cntl || !qce_hndl->cntl->mem_client) {
+		pr_err("%s: err: invalid qcedev handle\n", __func__);
+		return -EINVAL;
+	}
+	mem_client = qce_hndl->cntl->mem_client;
+
+	if (mem_client->mtype != MEM_ION)
+		return -EPERM;
+
+	mutex_lock(&qce_hndl->registeredbufs.lock);
+	while (!list_empty(&qce_hndl->registeredbufs.list)) {
+		pos = qce_hndl->registeredbufs.list.next;
+		binfo = list_entry(pos, struct qcedev_reg_buf_info, list);
+		if (binfo)
+			qcedev_unmap_buffer(qce_hndl, mem_client, binfo);
+		list_del(pos);
+		kfree(binfo);
+	}
+	mutex_unlock(&qce_hndl->registeredbufs.lock);
+
+	return 0;
+}
+

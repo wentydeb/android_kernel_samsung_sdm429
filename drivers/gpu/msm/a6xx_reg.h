@@ -1,15 +1,7 @@
-/* Copyright (c) 2017-2018, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _A6XX_REG_H
@@ -37,6 +29,7 @@
 #define A6XX_INT_UCHE_TRAP_INTR         25
 #define A6XX_INT_DEBBUS_INTR_0          26
 #define A6XX_INT_DEBBUS_INTR_1          27
+#define A6XX_INT_TSB_WRITE_ERROR	28
 #define A6XX_INT_ISDB_CPU_IRQ           30
 #define A6XX_INT_ISDB_UNDER_DEBUG       31
 
@@ -58,12 +51,15 @@
 #define A6XX_CP_RB_RPTR                  0x806
 #define A6XX_CP_RB_WPTR                  0x807
 #define A6XX_CP_SQE_CNTL                 0x808
+#define A6XX_CP_CP2GMU_STATUS            0x812
 #define A6XX_CP_HW_FAULT                 0x821
 #define A6XX_CP_INTERRUPT_STATUS         0x823
-#define A6XX_CP_PROTECT_STATUS           0X824
+#define A6XX_CP_PROTECT_STATUS           0x824
+#define A6XX_CP_STATUS_1                 0x825
 #define A6XX_CP_SQE_INSTR_BASE_LO        0x830
 #define A6XX_CP_SQE_INSTR_BASE_HI        0x831
 #define A6XX_CP_MISC_CNTL                0x840
+#define A6XX_CP_APRIV_CNTL               0X844
 #define A6XX_CP_ROQ_THRESHOLDS_1         0x8C1
 #define A6XX_CP_ROQ_THRESHOLDS_2         0x8C2
 #define A6XX_CP_MEM_POOL_SIZE            0x8C3
@@ -398,8 +394,41 @@
 #define A6XX_RBBM_PERFCTR_GPU_BUSY_MASKED        0x50B
 #define A6XX_RBBM_PERFCTR_SRAM_INIT_CMD          0x50e
 #define A6XX_RBBM_PERFCTR_SRAM_INIT_STATUS       0x50f
+#define A6XX_RBBM_PERFCTR_MHUB_0_LO              0x512
+#define A6XX_RBBM_PERFCTR_MHUB_0_HI              0x513
+#define A6XX_RBBM_PERFCTR_MHUB_1_LO              0x514
+#define A6XX_RBBM_PERFCTR_MHUB_1_HI              0x515
+#define A6XX_RBBM_PERFCTR_MHUB_2_LO              0x516
+#define A6XX_RBBM_PERFCTR_MHUB_2_HI              0x517
+#define A6XX_RBBM_PERFCTR_MHUB_3_LO              0x518
+#define A6XX_RBBM_PERFCTR_MHUB_3_HI              0x519
+#define A6XX_RBBM_PERFCTR_FCHE_0_LO              0x51A
+#define A6XX_RBBM_PERFCTR_FCHE_0_HI              0x51B
+#define A6XX_RBBM_PERFCTR_FCHE_1_LO              0x51C
+#define A6XX_RBBM_PERFCTR_FCHE_1_HI              0x51D
+#define A6XX_RBBM_PERFCTR_FCHE_2_LO              0x51E
+#define A6XX_RBBM_PERFCTR_FCHE_2_HI              0x51F
+#define A6XX_RBBM_PERFCTR_FCHE_3_LO              0x520
+#define A6XX_RBBM_PERFCTR_FCHE_3_HI              0x521
+#define A6XX_RBBM_PERFCTR_GLC_0_LO               0x522
+#define A6XX_RBBM_PERFCTR_GLC_0_HI               0x523
+#define A6XX_RBBM_PERFCTR_GLC_1_LO               0x524
+#define A6XX_RBBM_PERFCTR_GLC_1_HI               0x525
+#define A6XX_RBBM_PERFCTR_GLC_2_LO               0x526
+#define A6XX_RBBM_PERFCTR_GLC_2_HI               0x527
+#define A6XX_RBBM_PERFCTR_GLC_3_LO               0x528
+#define A6XX_RBBM_PERFCTR_GLC_3_HI               0x529
+#define A6XX_RBBM_PERFCTR_GLC_4_LO               0x52A
+#define A6XX_RBBM_PERFCTR_GLC_4_HI               0x52B
+#define A6XX_RBBM_PERFCTR_GLC_5_LO               0x52C
+#define A6XX_RBBM_PERFCTR_GLC_5_HI               0x52D
+#define A6XX_RBBM_PERFCTR_GLC_6_LO               0x52E
+#define A6XX_RBBM_PERFCTR_GLC_6_HI               0x52F
+#define A6XX_RBBM_PERFCTR_GLC_7_LO               0x530
+#define A6XX_RBBM_PERFCTR_GLC_7_HI               0x531
 
 #define A6XX_RBBM_ISDB_CNT                       0x533
+#define A6XX_RBBM_NC_MODE_CNTL                   0X534
 
 #define A6XX_RBBM_SECVID_TRUST_CNTL              0xF400
 #define A6XX_RBBM_SECVID_TSB_TRUSTED_BASE_LO     0xF800
@@ -409,15 +438,20 @@
 #define A6XX_RBBM_SECVID_TSB_ADDR_MODE_CNTL      0xF810
 
 #define A6XX_RBBM_VBIF_CLIENT_QOS_CNTL   0x00010
+#define A6XX_RBBM_GBIF_CLIENT_QOS_CNTL   0x00011
+#define A6XX_RBBM_GBIF_HALT              0x00016
+#define A6XX_RBBM_GBIF_HALT_ACK          0x00017
 #define A6XX_RBBM_GPR0_CNTL              0x00018
 #define A6XX_RBBM_INTERFACE_HANG_INT_CNTL 0x0001f
 #define A6XX_RBBM_INT_CLEAR_CMD          0x00037
 #define A6XX_RBBM_INT_0_MASK             0x00038
+#define A6XX_RBBM_INT_2_MASK             0x0003A
 #define A6XX_RBBM_SP_HYST_CNT            0x00042
 #define A6XX_RBBM_SW_RESET_CMD           0x00043
 #define A6XX_RBBM_RAC_THRESHOLD_CNT      0x00044
 #define A6XX_RBBM_BLOCK_SW_RESET_CMD     0x00045
 #define A6XX_RBBM_BLOCK_SW_RESET_CMD2    0x00046
+#define A6XX_RBBM_BLOCK_GX_RETENTION_CNTL 0x00050
 #define A6XX_RBBM_CLOCK_CNTL             0x000ae
 #define A6XX_RBBM_CLOCK_CNTL_SP0         0x000b0
 #define A6XX_RBBM_CLOCK_CNTL_SP1         0x000b1
@@ -521,9 +555,22 @@
 #define A6XX_RBBM_CLOCK_DELAY_HLSQ_2	 0x00117
 #define A6XX_RBBM_CLOCK_CNTL_GMU_GX      0x00118
 #define A6XX_RBBM_CLOCK_DELAY_GMU_GX     0x00119
+#define A6XX_RBBM_CLOCK_CNTL_TEX_FCHE    0x00120
+#define A6XX_RBBM_CLOCK_DELAY_TEX_FCHE   0x00121
+#define A6XX_RBBM_CLOCK_HYST_TEX_FCHE    0x00122
 #define A6XX_RBBM_CLOCK_HYST_GMU_GX      0x0011a
 #define A6XX_RBBM_CLOCK_MODE_HLSQ	 0x0011b
 #define A6XX_RBBM_CLOCK_DELAY_HLSQ       0x0011c
+#define A6XX_RBBM_CLOCK_HYST_HLSQ        0x0011d
+#define A6XX_RBBM_CLOCK_CNTL_FCHE        0x00123
+#define A6XX_RBBM_CLOCK_DELAY_FCHE       0x00124
+#define A6XX_RBBM_CLOCK_HYST_FCHE        0x00125
+#define A6XX_RBBM_CLOCK_CNTL_GLC         0x0012B
+#define A6XX_RBBM_CLOCK_DELAY_GLC        0x00129
+#define A6XX_RBBM_CLOCK_HYST_GLC         0x0012A
+#define A6XX_RBBM_CLOCK_CNTL_MHUB        0x00126
+#define A6XX_RBBM_CLOCK_DELAY_MHUB       0x00127
+#define A6XX_RBBM_CLOCK_HYST_MHUB        0x00128
 
 /* DBGC_CFG registers */
 #define A6XX_DBGC_CFG_DBGBUS_SEL_A                  0x600
@@ -643,6 +690,22 @@
 #define A6XX_RB_RB_SUB_BLOCK_SEL_CNTL_HOST  0x8E3B
 #define A6XX_RB_RB_SUB_BLOCK_SEL_CNTL_CD    0x8E3D
 #define A6XX_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE 0x8E50
+#define A6XX_RB_PERFCTR_GLC_SEL_0            0x8E90
+#define A6XX_RB_PERFCTR_GLC_SEL_1            0x8E91
+#define A6XX_RB_PERFCTR_GLC_SEL_2            0x8E92
+#define A6XX_RB_PERFCTR_GLC_SEL_3            0x8E93
+#define A6XX_RB_PERFCTR_GLC_SEL_4            0x8E94
+#define A6XX_RB_PERFCTR_GLC_SEL_5            0x8E95
+#define A6XX_RB_PERFCTR_GLC_SEL_6            0x8E96
+#define A6XX_RB_PERFCTR_GLC_SEL_7            0x8E97
+#define A6XX_RB_PERFCTR_MHUB_SEL_0           0x8EA0
+#define A6XX_RB_PERFCTR_MHUB_SEL_1           0x8EA1
+#define A6XX_RB_PERFCTR_MHUB_SEL_2           0x8EA2
+#define A6XX_RB_PERFCTR_MHUB_SEL_3           0x8EA3
+#define A6XX_RB_PERFCTR_FCHE_SEL_0           0x8EB0
+#define A6XX_RB_PERFCTR_FCHE_SEL_1           0x8EB1
+#define A6XX_RB_PERFCTR_FCHE_SEL_2           0x8EB2
+#define A6XX_RB_PERFCTR_FCHE_SEL_3           0x8EB3
 
 /* PC registers */
 #define A6XX_PC_DBG_ECO_CNTL                0x9E00
@@ -749,6 +812,11 @@
 /* TP registers */
 #define A6XX_TPL1_ADDR_MODE_CNTL            0xB601
 #define A6XX_TPL1_NC_MODE_CNTL              0xB604
+#define A6XX_TPL1_BICUBIC_WEIGHTS_TABLE_0   0xB608
+#define A6XX_TPL1_BICUBIC_WEIGHTS_TABLE_1   0xB609
+#define A6XX_TPL1_BICUBIC_WEIGHTS_TABLE_2   0xB60A
+#define A6XX_TPL1_BICUBIC_WEIGHTS_TABLE_3   0xB60B
+#define A6XX_TPL1_BICUBIC_WEIGHTS_TABLE_4   0xB60C
 #define A6XX_TPL1_PERFCTR_TP_SEL_0          0xB610
 #define A6XX_TPL1_PERFCTR_TP_SEL_1          0xB611
 #define A6XX_TPL1_PERFCTR_TP_SEL_2          0xB612
@@ -812,12 +880,21 @@
 #define GBIF_AXI1_WRITE_DATA_TOTAL_BEATS   47
 
 /* GBIF registers */
+#define A6XX_GBIF_SCACHE_CNTL1            0x3c02
+#define A6XX_GBIF_QSB_SIDE0               0x3c03
+#define A6XX_GBIF_QSB_SIDE1               0x3c04
+#define A6XX_GBIF_QSB_SIDE2               0x3c05
+#define A6XX_GBIF_QSB_SIDE3               0x3c06
 #define A6XX_GBIF_HALT                    0x3c45
 #define A6XX_GBIF_HALT_ACK                0x3c46
-#define A6XX_GBIF_HALT_MASK               0x2
+
+#define A6XX_GBIF_CLIENT_HALT_MASK        BIT(0)
+#define A6XX_GBIF_ARB_HALT_MASK           BIT(1)
+#define A6XX_GBIF_GX_HALT_MASK            BIT(0)
 
 #define A6XX_GBIF_PERF_PWR_CNT_EN         0x3cc0
 #define A6XX_GBIF_PERF_CNT_SEL            0x3cc2
+#define A6XX_GBIF_PERF_PWR_CNT_SEL        0x3cc3
 #define A6XX_GBIF_PERF_CNT_LOW0           0x3cc4
 #define A6XX_GBIF_PERF_CNT_LOW1           0x3cc5
 #define A6XX_GBIF_PERF_CNT_LOW2           0x3cc6
@@ -923,10 +1000,13 @@
 #define A6XX_GMU_DCVS_PERF_SETTING		0x1CBFD
 #define A6XX_GMU_DCVS_BW_SETTING		0x1CBFE
 #define A6XX_GMU_DCVS_RETURN			0x1CBFF
+#define A6XX_GMU_ICACHE_CONFIG			0x1F400
+#define A6XX_GMU_DCACHE_CONFIG			0x1F401
 #define A6XX_GMU_SYS_BUS_CONFIG			0x1F40F
 #define A6XX_GMU_CM3_SYSRESET			0x1F800
 #define A6XX_GMU_CM3_BOOT_CONFIG		0x1F801
 #define A6XX_GMU_CX_GMU_WFI_CONFIG		0x1F802
+#define A6XX_GMU_CX_GMU_WDOG_CTRL		0x1F813
 #define A6XX_GMU_CM3_FW_BUSY			0x1F81A
 #define A6XX_GMU_CM3_FW_INIT_RESULT		0x1F81C
 #define A6XX_GMU_CM3_CFG			0x1F82D
@@ -955,6 +1035,8 @@
 #define A6XX_GMU_RPMH_CTRL			0x1F8E8
 #define A6XX_GMU_RPMH_HYST_CTRL			0x1F8E9
 #define A6XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE    0x1F8EC
+#define A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG      0x1F900
+#define A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_RESP     0x1F901
 #define A6XX_GMU_BOOT_KMD_LM_HANDSHAKE		0x1F9F0
 #define A6XX_GMU_LLM_GLM_SLEEP_CTRL		0x1F957
 #define A6XX_GMU_LLM_GLM_SLEEP_STATUS		0x1F958
@@ -985,7 +1067,9 @@
 #define A6XX_GMU_HOST2GMU_INTR_INFO_1		0x1F99C
 #define A6XX_GMU_HOST2GMU_INTR_INFO_2		0x1F99D
 #define A6XX_GMU_HOST2GMU_INTR_INFO_3		0x1F99E
+#define A6XX_GMU_GENERAL_0			0x1F9C5
 #define A6XX_GMU_GENERAL_1			0x1F9C6
+#define A6XX_GMU_GENERAL_6			0x1F9CB
 #define A6XX_GMU_GENERAL_7			0x1F9CC
 
 /* ISENSE registers */
@@ -996,6 +1080,8 @@
 /* LM registers */
 #define A6XX_GPU_GMU_CX_GMU_PWR_THRESHOLD       0x1F94D
 
+/* FAL10 veto register */
+#define A6XX_GPU_GMU_CX_GMU_CX_FAL_INTF         0x1F8F0
 
 #define A6XX_GMU_AO_INTERRUPT_EN		0x23B03
 #define A6XX_GMU_AO_HOST_INTERRUPT_CLR		0x23B04
@@ -1009,11 +1095,16 @@
 #define A6XX_GPU_GMU_AO_GPU_CX_BUSY_MASK	0x23B0E
 #define A6XX_GMU_AO_AHB_FENCE_CTRL		0x23B10
 #define A6XX_GMU_AHB_FENCE_STATUS		0x23B13
+#define A6XX_GMU_AHB_FENCE_STATUS_CLR           0x23B14
 #define A6XX_GMU_RBBM_INT_UNMASKED_STATUS	0x23B15
 #define A6XX_GMU_AO_SPARE_CNTL			0x23B16
 
+/* RGMU GLM registers */
+#define A6XX_GMU_AO_RGMU_GLM_SLEEP_CTRL		0x23B80
+#define A6XX_GMU_AO_RGMU_GLM_SLEEP_STATUS	0x23B81
+#define A6XX_GMU_AO_RGMU_GLM_HW_CRC_DISABLE	0x23B82
+
 /* GMU RSC control registers */
-#define A6XX_GPU_RSCC_RSC_STATUS0_DRV0		0x23404
 #define A6XX_GMU_RSCC_CONTROL_REQ		0x23B07
 #define A6XX_GMU_RSCC_CONTROL_ACK		0x23B08
 
@@ -1024,54 +1115,80 @@
 /* GPUCC registers */
 #define A6XX_GPU_CC_GX_GDSCR                   0x24403
 #define A6XX_GPU_CC_GX_DOMAIN_MISC		0x24542
+#define A6XX_GPU_CC_CX_GDSCR                   0x2441B
 
 /* GPU RSC sequencer registers */
-#define	A6XX_RSCC_PDC_SEQ_START_ADDR			0x23408
-#define A6XX_RSCC_PDC_MATCH_VALUE_LO			0x23409
-#define A6XX_RSCC_PDC_MATCH_VALUE_HI			0x2340A
-#define A6XX_RSCC_PDC_SLAVE_ID_DRV0			0x2340B
-#define A6XX_RSCC_HIDDEN_TCS_CMD0_ADDR			0x2340D
-#define A6XX_RSCC_HIDDEN_TCS_CMD0_DATA			0x2340E
-#define A6XX_RSCC_TIMESTAMP_UNIT0_TIMESTAMP_L_DRV0	0x23482
-#define A6XX_RSCC_TIMESTAMP_UNIT0_TIMESTAMP_H_DRV0	0x23483
-#define A6XX_RSCC_TIMESTAMP_UNIT1_EN_DRV0		0x23489
-#define A6XX_RSCC_TIMESTAMP_UNIT1_OUTPUT_DRV0		0x2348C
-#define A6XX_RSCC_OVERRIDE_START_ADDR			0x23500
-#define A6XX_RSCC_SEQ_BUSY_DRV0				0x23501
-#define A6XX_RSCC_SEQ_MEM_0_DRV0			0x23580
-#define A6XX_RSCC_TCS0_DRV0_STATUS			0x23746
-#define A6XX_RSCC_TCS1_DRV0_STATUS                      0x238AE
-#define A6XX_RSCC_TCS2_DRV0_STATUS                      0x23A16
-#define A6XX_RSCC_TCS3_DRV0_STATUS                      0x23B7E
+#define A6XX_GPU_RSCC_RSC_STATUS0_DRV0			0x00004
+#define A6XX_RSCC_PDC_SEQ_START_ADDR			0x00008
+#define A6XX_RSCC_PDC_MATCH_VALUE_LO			0x00009
+#define A6XX_RSCC_PDC_MATCH_VALUE_HI			0x0000A
+#define A6XX_RSCC_PDC_SLAVE_ID_DRV0			0x0000B
+#define A6XX_RSCC_HIDDEN_TCS_CMD0_ADDR			0x0000D
+#define A6XX_RSCC_HIDDEN_TCS_CMD0_DATA			0x0000E
+#define A6XX_RSCC_TIMESTAMP_UNIT0_TIMESTAMP_L_DRV0	0x00082
+#define A6XX_RSCC_TIMESTAMP_UNIT0_TIMESTAMP_H_DRV0	0x00083
+#define A6XX_RSCC_TIMESTAMP_UNIT1_EN_DRV0		0x00089
+#define A6XX_RSCC_TIMESTAMP_UNIT1_OUTPUT_DRV0		0x0008C
+#define A6XX_RSCC_OVERRIDE_START_ADDR			0x00100
+#define A6XX_RSCC_SEQ_BUSY_DRV0				0x00101
+#define A6XX_RSCC_SEQ_MEM_0_DRV0			0x00180
+#define A6XX_RSCC_TCS0_DRV0_STATUS			0x00346
+#define A6XX_RSCC_TCS1_DRV0_STATUS                      0x003EE
+#define A6XX_RSCC_TCS2_DRV0_STATUS                      0x00496
+#define A6XX_RSCC_TCS3_DRV0_STATUS                      0x0053E
 
 /* GPU PDC sequencer registers in AOSS.RPMh domain */
-#define	PDC_GPU_ENABLE_PDC			0x21140
-#define PDC_GPU_SEQ_START_ADDR			0x21148
-#define PDC_GPU_TCS0_CONTROL			0x21540
-#define PDC_GPU_TCS0_CMD_ENABLE_BANK		0x21541
-#define PDC_GPU_TCS0_CMD_WAIT_FOR_CMPL_BANK	0x21542
-#define PDC_GPU_TCS0_CMD0_MSGID			0x21543
-#define PDC_GPU_TCS0_CMD0_ADDR			0x21544
-#define PDC_GPU_TCS0_CMD0_DATA			0x21545
-#define PDC_GPU_TCS1_CONTROL			0x21572
-#define PDC_GPU_TCS1_CMD_ENABLE_BANK		0x21573
-#define PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK	0x21574
-#define PDC_GPU_TCS1_CMD0_MSGID			0x21575
-#define PDC_GPU_TCS1_CMD0_ADDR			0x21576
-#define PDC_GPU_TCS1_CMD0_DATA			0x21577
-#define PDC_GPU_TCS2_CONTROL			0x215A4
-#define PDC_GPU_TCS2_CMD_ENABLE_BANK		0x215A5
-#define PDC_GPU_TCS2_CMD_WAIT_FOR_CMPL_BANK	0x215A6
-#define PDC_GPU_TCS2_CMD0_MSGID			0x215A7
-#define PDC_GPU_TCS2_CMD0_ADDR			0x215A8
-#define PDC_GPU_TCS2_CMD0_DATA			0x215A9
-#define PDC_GPU_TCS3_CONTROL			0x215D6
-#define PDC_GPU_TCS3_CMD_ENABLE_BANK		0x215D7
-#define PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK	0x215D8
-#define PDC_GPU_TCS3_CMD0_MSGID			0x215D9
-#define PDC_GPU_TCS3_CMD0_ADDR			0x215DA
-#define PDC_GPU_TCS3_CMD0_DATA			0x215DB
-#define PDC_GPU_SEQ_MEM_0			0xA0000
+#define PDC_GPU_ENABLE_PDC			0x1140
+#define PDC_GPU_SEQ_START_ADDR			0x1148
+#define PDC_GPU_TCS0_CONTROL			0x1540
+#define PDC_GPU_TCS0_CMD_ENABLE_BANK		0x1541
+#define PDC_GPU_TCS0_CMD_WAIT_FOR_CMPL_BANK	0x1542
+#define PDC_GPU_TCS0_CMD0_MSGID			0x1543
+#define PDC_GPU_TCS0_CMD0_ADDR			0x1544
+#define PDC_GPU_TCS0_CMD0_DATA			0x1545
+#define PDC_GPU_TCS1_CONTROL			0x1572
+#define PDC_GPU_TCS1_CMD_ENABLE_BANK		0x1573
+#define PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK	0x1574
+#define PDC_GPU_TCS1_CMD0_MSGID			0x1575
+#define PDC_GPU_TCS1_CMD0_ADDR			0x1576
+#define PDC_GPU_TCS1_CMD0_DATA			0x1577
+#define PDC_GPU_TCS2_CONTROL			0x15A4
+#define PDC_GPU_TCS2_CMD_ENABLE_BANK		0x15A5
+#define PDC_GPU_TCS2_CMD_WAIT_FOR_CMPL_BANK	0x15A6
+#define PDC_GPU_TCS2_CMD0_MSGID			0x15A7
+#define PDC_GPU_TCS2_CMD0_ADDR			0x15A8
+#define PDC_GPU_TCS2_CMD0_DATA			0x15A9
+#define PDC_GPU_TCS3_CONTROL			0x15D6
+#define PDC_GPU_TCS3_CMD_ENABLE_BANK		0x15D7
+#define PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK	0x15D8
+#define PDC_GPU_TCS3_CMD0_MSGID			0x15D9
+#define PDC_GPU_TCS3_CMD0_ADDR			0x15DA
+#define PDC_GPU_TCS3_CMD0_DATA			0x15DB
+
+/*
+ * Legacy DTSI used an offset from the start of the PDC resource
+ * for PDC SEQ programming. We are now using PDC subsections so
+ * start the PDC SEQ offset at zero.
+ */
+#define PDC_GPU_SEQ_MEM_0			0x0
+
+/*
+ * Legacy RSCC register range was a part of the GMU register space
+ * now we are using a separate section for RSCC regsiters. Add the
+ * offset for backward compatibility.
+ */
+#define RSCC_OFFSET_LEGACY			0x23400
+
+/* RGMU(PCC) registers in A6X_GMU_CX_0_NON_CONTEXT_DEC domain */
+#define A6XX_RGMU_CX_INTR_GEN_EN		0x1F80F
+#define A6XX_RGMU_CX_RGMU_TIMER0		0x1F834
+#define A6XX_RGMU_CX_RGMU_TIMER1		0x1F835
+#define A6XX_RGMU_CX_PCC_CTRL			0x1F838
+#define A6XX_RGMU_CX_PCC_INIT_RESULT		0x1F839
+#define A6XX_RGMU_CX_PCC_BKPT_CFG		0x1F83A
+#define A6XX_RGMU_CX_PCC_BKPT_ADDR		0x1F83B
+#define A6XX_RGMU_CX_PCC_STATUS			0x1F83C
+#define A6XX_RGMU_CX_PCC_DEBUG			0x1F83D
 
 /* GPU CX_MISC registers */
 #define A6XX_GPU_CX_MISC_SYSTEM_CACHE_CNTL_0	0x1

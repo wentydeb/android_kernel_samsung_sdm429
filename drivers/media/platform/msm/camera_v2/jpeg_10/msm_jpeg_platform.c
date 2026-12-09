@@ -1,4 +1,5 @@
-/* Copyright (c) 2012-2016, 2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2012-2016, 2018-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -16,7 +17,7 @@
 #include <linux/pm_qos.h>
 #include <linux/clk.h>
 #include <linux/io.h>
-#include <linux/clk/msm-clk.h>
+#include <linux/clk/qcom.h>
 #include <linux/msm-bus.h>
 #include <linux/msm-bus-board.h>
 #include <linux/iommu.h>
@@ -320,6 +321,15 @@ int msm_jpeg_platform_init(irqreturn_t (*handler)(int, void *),
 		pgmn_dev->hw_version);
 	pgmn_dev->state = MSM_JPEG_INIT;
 
+	rc = msm_jpeg_set_init_dt_parms(pgmn_dev, "qcom,vbif-qos-setting",
+		pgmn_dev->vbif_base);
+	if (rc == -ENOENT)
+		JPEG_DBG("%s: No qcom,vbif-qos-setting property\n", __func__);
+	else if (rc < 0) {
+		JPEG_PR_ERR("%s: vbif qos params set fail\n", __func__);
+		goto err_reg_enable;
+	}
+
 	return 0;
 err_reg_irq_fail:
 err_fail_set_vbif:
@@ -434,8 +444,8 @@ int msm_jpeg_platform_setup(struct msm_jpeg_device *pgmn_dev)
 		goto err_res_size;
 	}
 
-	pgmn_dev->base = (__force void *)jpeg_base;
-	pgmn_dev->vbif_base = (__force void *)vbif_base;
+	pgmn_dev->base = (void *)jpeg_base;
+	pgmn_dev->vbif_base = (void *)vbif_base;
 	pgmn_dev->jpeg_irq_res = jpeg_irq_res;
 
 	return 0;
@@ -502,7 +512,7 @@ int msm_jpeg_platform_release(void *context)
 	/* disable all the clocks */
 	msm_camera_clk_enable(&pgmn_dev->pdev->dev, pgmn_dev->jpeg_clk_info,
 		pgmn_dev->jpeg_clk, pgmn_dev->num_clk, false);
-	JPEG_DBG("%s:%d] clock disbale done", __func__, __LINE__);
+	JPEG_DBG("%s:%d] clock disable done", __func__, __LINE__);
 
 	/* disable all the regulators */
 	msm_camera_regulator_enable(pgmn_dev->jpeg_vdd,
@@ -546,4 +556,3 @@ int msm_jpeg_platform_set_dt_config(struct msm_jpeg_device *pgmn_dev)
 	}
 	return rc;
 }
-

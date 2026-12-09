@@ -1,13 +1,6 @@
-/* Copyright (c) 2016-2017, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2016-2018, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/ipa.h>
@@ -15,7 +8,7 @@
 #include "ipa_ut_framework.h"
 
 #define IPA_TEST_DMA_WQ_NAME_BUFF_SZ		64
-#define IPA_TEST_DMA_MT_TEST_NUM_WQ		400
+#define IPA_TEST_DMA_MT_TEST_NUM_WQ		200
 #define IPA_TEST_DMA_MEMCPY_BUFF_SIZE		16384
 #define IPA_TEST_DMA_MAX_PKT_SIZE		0xFF00
 #define IPA_DMA_TEST_LOOP_NUM			1000
@@ -102,7 +95,7 @@ static int ipa_test_dma_alloc_buffs(struct ipa_mem_buffer *src,
 	}
 
 	dest->size = size;
-	dest->base = dma_alloc_coherent(ipa3_ctx->pdev, dest->size,
+	dest->base = dma_zalloc_coherent(ipa3_ctx->pdev, dest->size,
 					&dest->phys_base, GFP_KERNEL);
 	if (!dest->base) {
 		IPA_UT_LOG("fail to alloc dma mem %d bytes\n", size);
@@ -111,7 +104,6 @@ static int ipa_test_dma_alloc_buffs(struct ipa_mem_buffer *src,
 		goto fail_alloc_dest;
 	}
 
-	memset(dest->base, 0, dest->size);
 	for (i = 0; i < src->size; i++)
 		memset(src->base + i, (val + i) & 0xFF, 1);
 	rc = memcmp(dest->base, src->base, dest->size);
@@ -545,13 +537,13 @@ static int ipa_test_dma_sync_memcpy(void *priv)
 }
 
 /**
-* TEST: Small sync memory copy
-*
-*	1. dma enable
-*	2. small sync memcpy
-*	3. small sync memcpy
-*	4. dma disable
-*/
+ * TEST: Small sync memory copy
+ *
+ *	1. dma enable
+ *	2. small sync memcpy
+ *	3. small sync memcpy
+ *	4. dma disable
+ */
 static int ipa_test_dma_sync_memcpy_small(void *priv)
 {
 	int rc;

@@ -1,13 +1,6 @@
-/* Copyright (c) 2016, 2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2016-2018, The Linux Foundation. All rights reserved.
  */
 
 #undef TRACE_SYSTEM
@@ -183,24 +176,21 @@ TRACE_EVENT(mm_page_free,
 
 TRACE_EVENT(mm_page_free_batched,
 
-	TP_PROTO(struct page *page, int cold),
+	TP_PROTO(struct page *page),
 
-	TP_ARGS(page, cold),
+	TP_ARGS(page),
 
 	TP_STRUCT__entry(
 		__field(	unsigned long,	pfn		)
-		__field(	int,		cold		)
 	),
 
 	TP_fast_assign(
 		__entry->pfn		= page_to_pfn(page);
-		__entry->cold		= cold;
 	),
 
-	TP_printk("page=%p pfn=%lu order=0 cold=%d",
+	TP_printk("page=%p pfn=%lu order=0",
 			pfn_to_page(__entry->pfn),
-			__entry->pfn,
-			__entry->cold)
+			__entry->pfn)
 );
 
 TRACE_EVENT(mm_page_alloc,
@@ -336,14 +326,9 @@ DECLARE_EVENT_CLASS(ion_alloc,
 		 const char *heap_name,
 		 size_t len,
 		 unsigned int mask,
-		 unsigned int flags,
-		 pid_t client_pid,
-		 char *current_comm,
-		 pid_t current_pid,
-		 void *buffer),
+		 unsigned int flags),
 
-	TP_ARGS(client_name, heap_name, len, mask, flags, client_pid,
-					current_comm, current_pid, buffer),
+	TP_ARGS(client_name, heap_name, len, mask, flags),
 
 	TP_STRUCT__entry(
 		__array(char,		client_name, 64)
@@ -351,10 +336,6 @@ DECLARE_EVENT_CLASS(ion_alloc,
 		__field(size_t,		len)
 		__field(unsigned int,	mask)
 		__field(unsigned int,	flags)
-		__field(pid_t,		client_pid)
-		__array(char,		current_comm, 16)
-		__field(pid_t,		current_pid)
-		__field(void *,		buffer)
 	),
 
 	TP_fast_assign(
@@ -363,24 +344,14 @@ DECLARE_EVENT_CLASS(ion_alloc,
 		__entry->len		= len;
 		__entry->mask		= mask;
 		__entry->flags		= flags;
-		__entry->client_pid	= client_pid;
-		strlcpy(__entry->current_comm, current_comm, 16);
-		__entry->current_pid	= current_pid;
-		__entry->buffer		= buffer;
 	),
 
-	TP_printk("client_name=%s heap_name=%s len=%zu mask=0x%x flags=0x%x "
-			"client_pid=%d current_comm=%s current_pid=%d "
-			"buffer=%pK",
+	TP_printk("client_name=%s heap_name=%s len=%zu mask=0x%x flags=0x%x",
 		__entry->client_name,
 		__entry->heap_name,
 		__entry->len,
 		__entry->mask,
-		__entry->flags,
-		__entry->client_pid,
-		__entry->current_comm,
-		__entry->current_pid,
-		__entry->buffer)
+		__entry->flags)
 );
 
 DEFINE_EVENT(ion_alloc, ion_alloc_buffer_start,
@@ -389,14 +360,9 @@ DEFINE_EVENT(ion_alloc, ion_alloc_buffer_start,
 		 const char *heap_name,
 		 size_t len,
 		 unsigned int mask,
-		 unsigned int flags,
-		 pid_t client_pid,
-		 char *current_comm,
-		 pid_t current_pid,
-		 void *buffer),
+		 unsigned int flags),
 
-	TP_ARGS(client_name, heap_name, len, mask, flags, client_pid,
-					current_comm, current_pid, buffer)
+	TP_ARGS(client_name, heap_name, len, mask, flags)
 );
 
 DEFINE_EVENT(ion_alloc, ion_alloc_buffer_end,
@@ -405,67 +371,9 @@ DEFINE_EVENT(ion_alloc, ion_alloc_buffer_end,
 		 const char *heap_name,
 		 size_t len,
 		 unsigned int mask,
-		 unsigned int flags,
-		 pid_t client_pid,
-		 char *current_comm,
-		 pid_t current_pid,
-		 void *buffer),
+		 unsigned int flags),
 
-	TP_ARGS(client_name, heap_name, len, mask, flags, client_pid,
-					current_comm, current_pid, buffer)
-);
-
-DECLARE_EVENT_CLASS(ion_free,
-
-	TP_PROTO(const char *client_name,
-		 pid_t client_pid,
-		 char *current_comm,
-		 pid_t current_pid,
-		 void *buffer,
-		 size_t size),
-
-	TP_ARGS(client_name, client_pid, current_comm, current_pid,
-							buffer, size),
-
-	TP_STRUCT__entry(
-		__array(char,		client_name, 64)
-		__field(pid_t,		client_pid)
-		__array(char,		current_comm, 16)
-		__field(pid_t,		current_pid)
-		__field(void *,	buffer)
-		__field(size_t,	size)
-	),
-
-	TP_fast_assign(
-		strlcpy(__entry->client_name, client_name, 64);
-		__entry->client_pid	= client_pid;
-		strlcpy(__entry->current_comm, current_comm, 16);
-		__entry->current_pid	= current_pid;
-		__entry->buffer		= buffer;
-		__entry->size		= size;
-	),
-
-	TP_printk("client_name=%s client_pid=%d current_comm=%s "
-				"current_pid=%d buffer=%pK size=%zu",
-		__entry->client_name,
-		__entry->client_pid,
-		__entry->current_comm,
-		__entry->current_pid,
-		__entry->buffer,
-		__entry->size)
-);
-
-DEFINE_EVENT(ion_free, ion_free_buffer,
-
-	TP_PROTO(const char *client_name,
-		 pid_t client_pid,
-		 char *current_comm,
-		 pid_t current_pid,
-		 void *buffer,
-		 size_t size),
-
-	TP_ARGS(client_name, client_pid, current_comm, current_pid,
-							buffer, size)
+	TP_ARGS(client_name, heap_name, len, mask, flags)
 );
 
 DECLARE_EVENT_CLASS(ion_alloc_error,
@@ -808,96 +716,84 @@ DECLARE_EVENT_CLASS(ion_secure_cma_allocate,
 
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags),
+	TP_ARGS(heap_name, len, flags),
 
 	TP_STRUCT__entry(
 		__field(const char *, heap_name)
 		__field(unsigned long, len)
-		__field(unsigned long, align)
 		__field(unsigned long, flags)
 		),
 
 	TP_fast_assign(
 		__entry->heap_name = heap_name;
 		__entry->len = len;
-		__entry->align = align;
 		__entry->flags = flags;
 		),
 
-	TP_printk("heap_name=%s len=%lx align=%lx flags=%lx",
+	TP_printk("heap_name=%s len=%lx flags=%lx",
 		__entry->heap_name,
 		__entry->len,
-		__entry->align,
 		__entry->flags)
 	);
 
 DEFINE_EVENT(ion_secure_cma_allocate, ion_secure_cma_allocate_start,
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags)
+	TP_ARGS(heap_name, len, flags)
 	);
 
 DEFINE_EVENT(ion_secure_cma_allocate, ion_secure_cma_allocate_end,
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags)
+	TP_ARGS(heap_name, len, flags)
 	);
 
 DECLARE_EVENT_CLASS(ion_cp_secure_buffer,
 
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags),
+	TP_ARGS(heap_name, len, flags),
 
 	TP_STRUCT__entry(
 		__field(const char *, heap_name)
 		__field(unsigned long, len)
-		__field(unsigned long, align)
 		__field(unsigned long, flags)
 		),
 
 	TP_fast_assign(
 		__entry->heap_name = heap_name;
 		__entry->len = len;
-		__entry->align = align;
 		__entry->flags = flags;
 		),
 
-	TP_printk("heap_name=%s len=%lx align=%lx flags=%lx",
+	TP_printk("heap_name=%s len=%lx flags=%lx",
 		__entry->heap_name,
 		__entry->len,
-		__entry->align,
 		__entry->flags)
 	);
 
 DEFINE_EVENT(ion_cp_secure_buffer, ion_cp_secure_buffer_start,
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags)
+	TP_ARGS(heap_name, len, flags)
 	);
 
 DEFINE_EVENT(ion_cp_secure_buffer, ion_cp_secure_buffer_end,
 	TP_PROTO(const char *heap_name,
 		unsigned long len,
-		unsigned long align,
 		unsigned long flags),
 
-	TP_ARGS(heap_name, len, align, flags)
+	TP_ARGS(heap_name, len, flags)
 	);
 
 DECLARE_EVENT_CLASS(iommu_sec_ptbl_map_range,
@@ -954,6 +850,54 @@ DEFINE_EVENT(iommu_sec_ptbl_map_range, iommu_sec_ptbl_map_range_end,
 		size_t len),
 
 	TP_ARGS(sec_id, num, va, pa, len)
+	);
+
+/*
+ * Required for uniquely and securely identifying mm in rss_stat tracepoint.
+ */
+#ifndef __PTR_TO_HASHVAL
+static unsigned int __maybe_unused mm_ptr_to_hash(const void *ptr)
+{
+	int ret;
+	unsigned long hashval;
+
+	ret = ptr_to_hashval(ptr, &hashval);
+	if (ret)
+		return 0;
+
+	/* The hashed value is only 32-bit */
+	return (unsigned int)hashval;
+}
+#define __PTR_TO_HASHVAL
+#endif
+
+TRACE_EVENT(rss_stat,
+
+	TP_PROTO(struct mm_struct *mm,
+		int member,
+		long count),
+
+	TP_ARGS(mm, member, count),
+
+	TP_STRUCT__entry(
+		__field(unsigned int, mm_id)
+		__field(unsigned int, curr)
+		__field(int, member)
+		__field(long, size)
+	),
+
+	TP_fast_assign(
+		__entry->mm_id = mm_ptr_to_hash(mm);
+		__entry->curr = !!(current->mm == mm);
+		__entry->member = member;
+		__entry->size = (count << PAGE_SHIFT);
+	),
+
+	TP_printk("mm_id=%u curr=%d member=%d size=%ldB",
+		__entry->mm_id,
+		__entry->curr,
+		__entry->member,
+		__entry->size)
 	);
 #endif /* _TRACE_KMEM_H */
 

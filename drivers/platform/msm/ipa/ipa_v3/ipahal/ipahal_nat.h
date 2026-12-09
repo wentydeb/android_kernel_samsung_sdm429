@@ -1,13 +1,6 @@
-/* Copyright (c) 2017-2018 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2018, The Linux Foundation. All rights reserved.
  */
 
 #ifndef _IPAHAL_NAT_H_
@@ -25,6 +18,18 @@ enum ipahal_nat_type {
 	IPAHAL_NAT_IPV4_PDN,
 	IPAHAL_NAT_IPV6CT,
 	IPA_NAT_MAX
+};
+
+/**
+ * struct ipahal_nat_pdn_entry - IPA PDN config table entry
+ * @public_ip: the PDN's public ip
+ * @src_metadata: the PDN's metadata to be replaced for source NAT
+ * @dst_metadata: the PDN's metadata to be replaced for destination NAT
+ */
+struct ipahal_nat_pdn_entry {
+	u32 public_ip;
+	u32 src_metadata;
+	u32 dst_metadata;
 };
 
 /* NAT Function APIs */
@@ -75,5 +80,24 @@ int ipahal_nat_is_entry_valid(enum ipahal_nat_type nat_type, void *entry,
  */
 int ipahal_nat_stringify_entry(enum ipahal_nat_type nat_type, void *entry,
 	char *buff, size_t buff_size);
+
+/*
+ * ipahal_nat_construct_entry() - Create NAT entry using the given fields
+ * @nat_type: [in] The type of the NAT entry
+ * @fields: [in] The fields need to be written in the entry
+ * @address: [in] The address of the memory need to be written
+ */
+int ipahal_nat_construct_entry(enum ipahal_nat_type nat_type,
+	void const *fields,
+	void *address);
+
+/*
+ * ipahal_nat_parse_entry() - Parse NAT entry to the given fields structure
+ * @nat_type: [in] The type of the NAT entry
+ * @fields: [in] The fields need to be parsed from the entry
+ * @address: [in] The address of the memory need to be parsed
+ */
+int ipahal_nat_parse_entry(enum ipahal_nat_type nat_type, void *fields,
+	const void *address);
 
 #endif /* _IPAHAL_NAT_H_ */

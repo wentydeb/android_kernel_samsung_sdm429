@@ -1,14 +1,8 @@
-/* Copyright (c) 2018, The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
+
 #if !defined(_GSI_EMULATION_H_)
 # define _GSI_EMULATION_H_
 
@@ -16,9 +10,12 @@
 
 # include "gsi.h"
 # include "gsi_reg.h"
-# include "gsi_emulation_stubs.h"
 
-# define gsi_emu_readl(c)     ({ u32 __v = readl_relaxed(c); __iormb(); __v; })
+#if defined(CONFIG_IPA_EMULATION)
+# include "gsi_emulation_stubs.h"
+#endif
+
+# define gsi_emu_readl(c)     (readl(c))
 # define gsi_emu_writel(v, c) ({ __iowmb(); writel_relaxed((v), (c)); })
 
 # define CNTRLR_BASE 0
@@ -135,7 +132,7 @@
 # define DEO_IC_INT_CTL_VER_MIN          0x0102
 
 
-#if IPA_EMULATION_COMPILE == 1 /* declarations to follow */
+#if defined(CONFIG_IPA_EMULATION) /* declarations to follow */
 
 /*
  * *****************************************************************************
@@ -164,7 +161,7 @@ irqreturn_t emulator_soft_irq_isr(
 	int   irq,
 	void *ctxt);
 
-# else /* #if IPA_EMULATION_COMPILE != 1, then definitions to follow */
+# else /* #if !defined(CONFIG_IPA_EMULATION) then definitions to follow */
 
 static inline int setup_emulator_cntrlr(
 	void __iomem *intcntrlr_base,
@@ -187,6 +184,6 @@ static inline irqreturn_t emulator_soft_irq_isr(
 	return IRQ_HANDLED;
 }
 
-# endif /* #if IPA_EMULATION_COMPILE == 1 */
+# endif /* #if defined(CONFIG_IPA_EMULATION) */
 
 #endif /* #if !defined(_GSI_EMULATION_H_) */

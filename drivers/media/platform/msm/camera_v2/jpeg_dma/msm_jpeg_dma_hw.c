@@ -1,4 +1,5 @@
-/* Copyright (c) 2015-2018, The Linux Foundation. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2015-2018, 2020 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -1665,7 +1666,7 @@ int msm_jpegdma_hw_get(struct msm_jpegdma_device *dma)
 	mutex_lock(&dma->lock);
 	if (dma->ref_count == 0) {
 
-		dev_dbg(dma->dev, "msm_jpegdma_hw_get E\n");
+		dev_dbg(dma->dev, "%s : E\n", __func__);
 		/* enable all the regulators */
 		ret = msm_camera_regulator_enable(dma->dma_vdd,
 				dma->num_reg, true);
@@ -1703,7 +1704,7 @@ int msm_jpegdma_hw_get(struct msm_jpegdma_device *dma)
 		msm_jpegdma_hw_enable_irq(dma);
 	}
 	dma->ref_count++;
-	dev_dbg(dma->dev, "msm_jpegdma_hw_get X\n");
+	dev_dbg(dma->dev, "%s : X\n", __func__);
 	mutex_unlock(&dma->lock);
 
 	return 0;

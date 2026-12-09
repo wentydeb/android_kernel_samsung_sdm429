@@ -1,8 +1,4 @@
-ifdef CONFIG_X86
-ccflags-y += -DIPA_EMULATION_COMPILE=1
-else
-ccflags-y += -DIPA_EMULATION_COMPILE=0
-endif
+# SPDX-License-Identifier: GPL-2.0-only
 
 obj-$(CONFIG_IPA) += ipa_v2/ ipa_clients/ ipa_common
 obj-$(CONFIG_IPA3) += ipa_v3/ ipa_clients/ ipa_common
