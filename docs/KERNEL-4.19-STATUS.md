@@ -1,6 +1,6 @@
 # Kernel 4.19 port status
 
-This branch is an experimental forward-port workspace for Samsung Galaxy Tab A 8.0 (2019) Wi-Fi SM-T290 (`gtowifi`). It starts from the Qualcomm Linux 4.19.297 Android kernel base and the official LineageOS SDM429/SM-T290 boot contract. It does not claim a bootable or functional Linux 4.19 result until the user tests an image on the tablet.
+This branch is an experimental LineageOS 22.2 integration workspace for Samsung Galaxy Tab A 8.0 (2019) Wi-Fi SM-T290 (`gtowifi`). It starts from the Qualcomm Linux 4.19.297 Android kernel base and the official LineageOS SDM429/SM-T290 boot contract. It does not claim a bootable or functional Linux 4.19 result until the user tests an image on the tablet.
 
 ## Completed milestones
 
@@ -13,7 +13,7 @@ This branch is an experimental forward-port workspace for Samsung Galaxy Tab A 8
 
 ## Current build checkpoint
 
-The successful generic build produced `Image`, `Image.gz`, six modules and DTBs. The current artifacts were built with the Qualcomm `vendor/msm8937_defconfig`; they are development outputs, not a tested tablet kernel.
+The successful generic build produced `Image`, `Image.gz`, six modules and DTBs. The integration branch uses the device-named `lineageos_gtowifi_4.19_defconfig` derived from the Qualcomm SDM429 configuration; they are development outputs, not a tested tablet kernel.
 
 The remaining build diagnostics are three section-mismatch warnings for exported regulator init symbols: `rpm_smd_regulator_driver_init`, `cpr_regulator_init` and `spm_regulator_init`. They do not prevent the image from linking and will be reviewed separately.
 
@@ -27,6 +27,7 @@ The reference LineageOS boot image uses Android boot header v1, a gzip kernel, a
 - Reduce the inherited Qualcomm defconfig further while preserving eMMC, MDSS/DSI, USB, WCNSS, touch, audio, PMIC and thermal paths.
 - Build an `Image.gz-dtb` and an explicitly experimental AnyKernel3 package only after the target DTB and image layout are coherent.
 - Keep BakaSU and ReSukiSU 4.9 branches separate until the clean 4.19 boot path exists.
+- This branch targets the LineageOS 22.2 Android 15 userspace, but kernel/userspace compatibility is pending physical boot validation.
 
 ## Non-goals
 

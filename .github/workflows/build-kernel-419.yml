@@ -19,7 +19,7 @@ jobs:
           ARCH: arm64
           CROSS_COMPILE: aarch64-linux-gnu-
         run: |
-          make O=$GITHUB_WORKSPACE/out ARCH=arm64 vendor/msm8937_defconfig
+          make O=$GITHUB_WORKSPACE/out ARCH=arm64 lineageos_gtowifi_4.19_defconfig
           make O=$GITHUB_WORKSPACE/out ARCH=arm64 Image.gz modules dtbs -j2
       - name: Prepare AnyKernel3 payload
         run: |
