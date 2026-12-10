@@ -14,5 +14,6 @@ mkdir -p "$DIST"
 cat "$IMAGE" "$DTB" > "$DIST/Image.gz-dtb"
 sha256sum "$DIST/Image.gz-dtb" > "$DIST/IMAGE_SHA256"
 cp -a "$AK3"/. "$DIST/"
+(cd "$DIST" && sha256sum Image.gz-dtb > IMAGE_SHA256)
 (cd "$DIST" && zip -9 -r "../Lineage-4.19-gtowifi-experimental.zip" .)
 echo "Created $ROOT/dist/Lineage-4.19-gtowifi-experimental.zip"
