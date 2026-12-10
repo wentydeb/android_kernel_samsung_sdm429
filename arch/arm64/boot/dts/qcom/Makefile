@@ -10,6 +10,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-mtp.dtb
 
 # Qualcomm SDM429 bring-up target.
 dtb-$(CONFIG_ARCH_SDM429) += sdm429.dtb
+dtb-$(CONFIG_ARCH_SDM429) += sdm429-gtowifi.dtb
 
 always		:= $(dtb-y)
 subdir-y	:= $(dts-dirs)
